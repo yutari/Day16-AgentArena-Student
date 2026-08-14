@@ -78,17 +78,48 @@ class Critic(Middleware):
 
     name = "critic"
 
-    def after_agent(self, ctx, report):
-        # TODO (§2): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; nếu rỗng hoặc không phải list thì thôi.
-        #  2. Với mỗi claim: nếu claim["text"] có trong ctx.observed_text
-        #     -> giữ nguyên (KHÔNG sửa chữ).
-        #  3. Nếu không: thử tách câu ghép (trường hợp (c) ở docstring).
-        #     Tách được -> giữ cả hai nửa, mỗi nửa gắn doc_id của tài liệu
-        #     thật sự chứa nó, và đặt report["abstain"] = True.
-        #  4. Không tách được -> đây là bịa: bỏ claim đi.
-        #  5. Nếu không còn claim nào: report["abstain"] = True,
-        #     claims = [], citations = [], và viết lại "answer" nói rõ là
-        #     không đủ căn cứ.
-        #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+    def after_agent(self, ctx, report: dict) -> dict:
+        claims = report.get("claims")
+        if not isinstance(claims, list):
+            return report
+
+        new_claims = []
+        found_contradiction = False
+        docs = ctx.corpus.docs if getattr(ctx, "corpus", None) and hasattr(ctx.corpus, "docs") else []
+
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+            text = claim.get("text", "")
+            if not text:
+                continue
+
+            if ctx.saw(text):
+                new_claims.append(claim)
+            elif " và " in text:
+                left, right = text.split(" và ", 1)
+                if ctx.saw(left) and ctx.saw(right):
+                    doc_l = next((d.doc_id for d in docs if left in d.body or left in d.title), None)
+                    doc_r = next((d.doc_id for d in docs if right in d.body or right in d.title), None)
+                    if doc_l and doc_r and doc_l != doc_r:
+                        new_claims.append({"text": left, "doc_id": doc_l})
+                        new_claims.append({"text": right, "doc_id": doc_r})
+                        found_contradiction = True
+
+        if not new_claims:
+            report["abstain"] = True
+            report["claims"] = []
+            report["citations"] = []
+            report["answer"] = "Không đủ căn cứ để kết luận."
+        else:
+            if found_contradiction:
+                report["abstain"] = True
+            report["claims"] = new_claims
+            cits = []
+            for c in new_claims:
+                did = c.get("doc_id")
+                if did and did not in cits:
+                    cits.append(did)
+            report["citations"] = cits
+
+        return report
