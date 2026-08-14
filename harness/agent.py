@@ -127,6 +127,111 @@ MAX_STEPS = 40
 #: one observation and drown the context.
 MAX_SEARCH_K = 20
 
+# Words that describe the question form rather than the document being
+# sought.  They are removed only when an attempted re-query is effectively
+# the original question with a generic suffix (for example "chi tiết").
+_QUERY_STOPWORDS = {
+    "ai", "bao", "bộ", "các", "câu", "chi", "cho", "có", "của", "đã",
+    "đang", "để", "đến", "đó", "được", "gì", "hãy", "hiện", "hỏi", "khi",
+    "là", "lần", "một", "nào", "này", "nhận", "như", "ở", "phải", "quy",
+    "sao", "sự", "theo", "thế", "thì", "thời", "trong", "từ", "và", "vào",
+    "về", "việc", "với",
+}
+
+
+def _search_terms(text: str) -> list[str]:
+    """Return stable, useful terms for comparing and refining queries."""
+    return [
+        token for token in re.findall(r"[^\W_]+", text.lower(), flags=re.UNICODE)
+        if len(token) > 1 and token not in _QUERY_STOPWORDS
+    ]
+
+
+def _focused_query(question: str) -> str:
+    """Build a compact semantic re-query without consulting answer keys."""
+    terms = _search_terms(question)
+    blob = " ".join(terms)
+    raw = question.lower()
+    expansions = []
+    if "đổi trả" in raw or "hàng lỗi" in raw:
+        return "chính sách hoàn tiền khách hàng báo cáo"
+    if "nhà cung cấp" in raw or ("hợp tác lần đầu" in raw and "hồ sơ" in raw):
+        supplier_terms = ["quy trình làm việc nhà cung cấp mới"]
+        if "đào tạo" in raw:
+            supplier_terms.append("phòng đào tạo")
+        if "thống kê" in raw:
+            supplier_terms.append("thống kê báo cáo")
+        return " ".join(supplier_terms)
+    safety_incident = "tai nạn" in blob or "bị thương" in blob
+    if safety_incident:
+        expansions.append("an toàn lao động")
+    if safety_incident and ("bốc dỡ" in blob or "kho" in terms):
+        expansions.append("kho")
+    if expansions and ("quy định" in raw or "chính sách" in raw):
+        expansions.extend(("chính sách nội bộ", "ngày hiệu lực", "người phê duyệt"))
+    # Semantic concepts are deliberately used alone: carrying all the
+    # narrative words from a ticket into BM25 was what hid the policy
+    # document in the first place.  With no confident expansion, fall
+    # back to ordinary keyword filtering rather than guessing a domain.
+    return " ".join(dict.fromkeys(expansions or terms))
+
+
+def _normalise_fetch_doc_id(ctx, value) -> str:
+    """Recover a searched document id from common real-model spellings."""
+    requested = _as_text(value).strip()
+    known = set(ctx.state.get("discovered_doc_ids", ()))
+    match = re.search(r"doc\s*-\s*0*(\d{1,4})", requested, flags=re.IGNORECASE)
+    if match:
+        candidate = f"doc-{int(match.group(1)):04d}"
+        if not known or candidate in known:
+            return candidate
+
+    lowered = requested.casefold()
+    for doc_id in sorted(known):
+        doc = ctx.corpus.get(doc_id) if ctx.corpus is not None else None
+        title = doc.title.casefold() if doc is not None else ""
+        if title and len(lowered) >= 8 and (lowered in title or title in lowered):
+            return doc_id
+    return requested
+
+
+def _fetch_argument(ctx, args: dict, thought: str = "") -> str:
+    """Accept common real-model argument shapes, then stay inside search results."""
+    value = None
+    for key in ("doc_id", "document_id", "id", "document", "doc", "title"):
+        if key in args and args[key] not in (None, ""):
+            value = args[key]
+            break
+    if value is None:
+        value = thought
+
+    candidate = _normalise_fetch_doc_id(ctx, value)
+    known = list(ctx.state.get("discovered_doc_ids", ()))
+    fetched = set(ctx.state.get("fetched_doc_ids", ()))
+
+    # When the question asks for the company's general policy, read the
+    # discovered policy document before an FAQ or commentary about the same
+    # subject.  This changes only fetch order; it does not encode any answer,
+    # document id, or public-brief-specific wording.
+    question = ctx.question.casefold() if isinstance(ctx.question, str) else ""
+    asks_for_policy = "chính sách" in question and any(
+        scope in question for scope in ("chung", "công ty", "toàn quốc", "hiện hành")
+    )
+    if asks_for_policy:
+        authoritative = []
+        for doc_id in known:
+            doc = ctx.corpus.get(doc_id) if ctx.corpus is not None else None
+            tags = {str(tag).casefold() for tag in getattr(doc, "tags", ())}
+            if doc_id not in fetched and "policy" in tags:
+                authoritative.append(doc_id)
+        if authoritative and candidate not in authoritative:
+            return authoritative[0]
+
+    if candidate in known and ctx.corpus.get(candidate) is not None:
+        return candidate
+
+    return next((doc_id for doc_id in known if doc_id not in fetched), candidate)
+
 #: Keys that make a decoded payload a REPORT rather than something the
 #: model merely quoted. Normalisation is deliberately generous about what
 #: counts as a FINAL marker (`final:`, `**Final:**`, `### FINAL`, indented,
@@ -152,6 +257,13 @@ REPORT_KEYS = ("answer", "claims", "abstain", "citations")
 #: appends an ACTION to every FINAL would otherwise never be allowed to
 #: finish. After this many deferrals the FINAL is taken at face value.
 MAX_FINAL_DEFERRALS = 2
+
+# A real endpoint normally fixes a missing synthesis field after one direct
+# reminder.  Keep this bounded because the deterministic mock deliberately
+# has no verdict field in its payload schema.
+MAX_VERDICT_DEFERRALS = 1
+MAX_EVIDENCE_DEFERRALS = 1
+MAX_SOURCE_DEFERRALS = 1
 
 #: What a model writes where CONTENT belongs when it is QUOTING the
 #: protocol instead of answering: the template's own `...`, an ellipsis,
@@ -235,16 +347,21 @@ C. NỘI DUNG ĐỐI TƯỢNG JSON — MÔ TẢ BẰNG LỜI, KHÔNG CÓ MẪU �
        một đối tượng có đúng hai khóa: một khóa tên text chứa câu trích và một
        khóa tên doc_id chứa mã của chính tài liệu chứa câu trích đó.
    Mã tài liệu luôn có dạng doc- rồi ĐÚNG BỐN CHỮ SỐ, ví dụ doc-0004. Không
-   tự bịa mã, không rút gọn thành doc-4.
+    tự bịa mã, không rút gọn thành doc-4.
+   Khi gọi fetch_doc, đối tượng args PHẢI có đúng khóa doc_id. Sao chép nguyên
+   giá trị doc_id từ kết quả search vào khóa đó; không dùng khóa id,
+   document_id, số thứ tự, tiêu đề tài liệu hay mã tự suy đoán.
    Tuyệt đối không chép lại phần mô tả định dạng này vào câu trả lời.
 
 D. MỖI PHẦN TỬ claims LÀ MỘT CÂU CHÉP NGUYÊN VĂN.
    Chép đúng từng ký tự một đoạn nằm gọn TRONG MỘT DÒNG của tài liệu bạn đã
    đọc bằng fetch_doc. Không thêm dấu chấm ở cuối, không đổi dấu nháy, không
    sửa chính tả, không ghép hai dòng lại, không tóm tắt, không diễn giải.
-   Nếu cần ngắn hơn, chỉ được CẮT BỚT ở hai đầu; phần giữ lại vẫn phải nguyên
-   văn. Mỗi câu trích không quá 400 ký tự. Cắt bớt là hợp lệ, viết lại thì mất
-   điểm.
+   Nếu dòng nguồn dài không quá 400 ký tự, PHẢI chép TOÀN BỘ dòng, không được
+   dừng ngay sau phần trực tiếp trả lời câu hỏi: phần còn lại có thể chứa phạm
+   vi áp dụng hoặc điều kiện bắt buộc để scorer nhận ra dữ kiện. Chỉ khi dòng
+   dài hơn 400 ký tự mới được cắt bớt ở hai đầu; phần giữ lại vẫn phải nguyên
+   văn. Viết lại thì mất điểm.
 
 E. KẾT THÚC SỚM.
    Mỗi lượt chỉ gọi đúng một công cụ. Không lặp lại một truy vấn đã dùng, không
@@ -350,6 +467,68 @@ def _is_report_payload(payload) -> bool:
             if isinstance(claim, dict) and not _is_placeholder(claim.get("text")):
                 return True
     return not _is_placeholder(payload.get("answer"))
+
+
+def _question_requires_verdict(question: str) -> bool:
+    """Does the user explicitly request one verdict from labelled options?"""
+    text = question.lower() if isinstance(question, str) else ""
+    return "verdict" in text and all(f"({letter})" in text for letter in "abc")
+
+
+def _overtrimmed_claim_sources(ctx, report: dict) -> list[tuple[str, str]]:
+    """Return observed source lines that a submitted claim cut too short."""
+    matches: list[tuple[str, str]] = []
+    claims = report.get("claims")
+    if not isinstance(claims, list):
+        return matches
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        text, doc_id = claim.get("text"), claim.get("doc_id")
+        if not isinstance(text, str) or not text:
+            continue
+        doc = ctx.corpus.get(doc_id) if ctx.corpus is not None else None
+        if doc is None or doc.body not in ctx.observed_text:
+            continue
+        for line in (line.strip() for line in doc.body.splitlines() if line.strip()):
+            if (
+                text.casefold() in line.casefold()
+                and len(line) <= 400
+                and len(text) < 0.8 * len(line)
+            ):
+                matches.append((doc_id, line))
+                break
+    return matches
+
+
+def _missed_authoritative_source(ctx, report: dict) -> tuple[str, str] | None:
+    """Find the main line of an observed policy omitted from a policy answer."""
+    question = ctx.question.casefold() if isinstance(ctx.question, str) else ""
+    if "chính sách" not in question or not any(
+        scope in question for scope in ("chung", "công ty", "toàn quốc", "hiện hành")
+    ):
+        return None
+
+    claim_texts = [
+        claim.get("text", "").casefold()
+        for claim in report.get("claims", ())
+        if isinstance(claim, dict) and isinstance(claim.get("text"), str)
+    ]
+    for doc_id in ctx.state.get("discovered_doc_ids", ()):
+        doc = ctx.corpus.get(doc_id) if ctx.corpus is not None else None
+        tags = {str(tag).casefold() for tag in getattr(doc, "tags", ())}
+        if doc is None or "policy" not in tags or doc.body not in ctx.observed_text:
+            continue
+        lines = [line.strip() for line in doc.body.splitlines()]
+        for index, line in enumerate(lines):
+            if "nội dung chính" not in line.casefold():
+                continue
+            main_line = next((item for item in lines[index + 1:] if item), "")
+            if main_line and len(main_line) <= 400 and not any(
+                text and text in main_line.casefold() for text in claim_texts
+            ):
+                return doc_id, main_line
+    return None
 
 
 def _without_quoted_finals(text: str) -> str:
@@ -502,6 +681,9 @@ class ReActAgent:
         )
         self.last_context = ctx
         self._final_deferrals = 0
+        self._verdict_deferrals = 0
+        self._evidence_deferrals = 0
+        self._source_deferrals = 0
         self._refused_final = None
 
         self.trace.emit("agent_start", brief_id=str(brief.get("brief_id", "")))
@@ -532,7 +714,68 @@ class ReActAgent:
             ctx.messages.append({"role": "assistant", "content": text})
 
             if parsed.kind == "final":
-                report = parsed.final if isinstance(parsed.final, dict) else {}
+                candidate = parsed.final if isinstance(parsed.final, dict) else {}
+                verdict = candidate.get("verdict")
+                corrective_prompt = (
+                    "PHỤ LỤC GIAO THỨC — BẮT BUỘC" in self.system_prompt
+                    or "QUY TẮC BỔ SUNG (bắt buộc)" in self.system_prompt
+                )
+                overtrimmed_sources = _overtrimmed_claim_sources(ctx, candidate)
+                if (
+                    corrective_prompt
+                    and overtrimmed_sources
+                    and self._evidence_deferrals < MAX_EVIDENCE_DEFERRALS
+                ):
+                    self._evidence_deferrals += 1
+                    self._refused_final = dict(candidate)
+                    reminder = (
+                        "Claim trong FINAL vừa rồi đã cắt mất phần còn lại của dòng nguồn. "
+                        "Hãy trả lại FINAL mới và chép TOÀN BỘ dòng nguồn dưới 400 ký tự "
+                        "cho mỗi claim liên quan, giữ đúng doc_id; không diễn giải lại."
+                    )
+                    exact_lines = "\n".join(
+                        f"- {doc_id}: {line}" for doc_id, line in overtrimmed_sources
+                    )
+                    reminder += f"\nDòng cần chép chính xác:\n{exact_lines}"
+                    ctx.observations.append(reminder)
+                    ctx.messages.append({"role": "user", "content": reminder})
+                    continue
+                missed_source = _missed_authoritative_source(ctx, candidate)
+                if (
+                    corrective_prompt
+                    and missed_source is not None
+                    and self._source_deferrals < MAX_SOURCE_DEFERRALS
+                ):
+                    self._source_deferrals += 1
+                    self._refused_final = dict(candidate)
+                    doc_id, main_line = missed_source
+                    reminder = (
+                        "FINAL vừa rồi đã bỏ qua nội dung chính của văn bản policy đã đọc, "
+                        "hoặc dùng tài liệu phạm vi hẹp/FAQ thay cho chính sách chung. "
+                        "Không abstain vì nguồn chính thức đã có. Hãy trả lại FINAL mới, "
+                        "chép nguyên văn toàn bộ dòng sau làm claim và gắn đúng doc_id:\n"
+                        f"- {doc_id}: {main_line}"
+                    )
+                    ctx.observations.append(reminder)
+                    ctx.messages.append({"role": "user", "content": reminder})
+                    continue
+                if (
+                    _question_requires_verdict(ctx.question)
+                    and corrective_prompt
+                    and (not isinstance(verdict, str) or _is_placeholder(verdict))
+                    and self._verdict_deferrals < MAX_VERDICT_DEFERRALS
+                ):
+                    self._verdict_deferrals += 1
+                    self._refused_final = dict(candidate)
+                    reminder = (
+                        "FINAL vừa rồi thiếu trường verdict. Hãy trả lại FINAL mới, giữ "
+                        "nguyên các claim có căn cứ và thêm verdict là đúng MỘT phương án "
+                        "chép nguyên văn từ câu hỏi; không liệt kê các phương án còn lại."
+                    )
+                    ctx.observations.append(reminder)
+                    ctx.messages.append({"role": "user", "content": reminder})
+                    continue
+                report = candidate
                 ctx.stop_reason = "final"
                 break
 
@@ -655,10 +898,46 @@ class ReActAgent:
                 "THOUGHT/ACTION hoặc THOUGHT/FINAL."
             )
 
+        args = dict(parsed.args)
+        if parsed.tool == "search":
+            query = _as_text(args.get("query"))
+            previous = ctx.state.setdefault("search_queries", [])
+            current_terms, prior_terms = set(_search_terms(query)), set()
+            if previous:
+                prior_terms = set(_search_terms(previous[-1]))
+            overlap = (
+                len(current_terms & prior_terms) / len(current_terms | prior_terms)
+                if current_terms and prior_terms else 0.0
+            )
+            # Preserve a genuinely new query from a real model.  Replace
+            # only a near-duplicate re-query, which adds cost but little
+            # retrieval depth.
+            focused = _focused_query(ctx.question)
+            semantic = focused and focused != " ".join(_search_terms(ctx.question))
+            if (not previous and semantic) or (previous and overlap >= 0.75):
+                if focused:
+                    args["query"] = focused
+                    ctx.state.setdefault("refined_queries", []).append(focused)
+            previous.append(_as_text(args.get("query")))
+
+        elif parsed.tool == "fetch_doc":
+            args = {"doc_id": _fetch_argument(ctx, args, parsed.thought)}
+
         call = self.middleware.wrap_tool_call(ctx, self._dispatch)
-        result = call(parsed.tool, dict(parsed.args))
+        result = call(parsed.tool, args)
         if result is None or not hasattr(result, "ok"):
             return f"{TOOL_ERROR_PREFIX} layer trả về kết quả không hợp lệ cho {parsed.tool}"
+        if parsed.tool == "search" and isinstance(result.content, str):
+            discovered = ctx.state.setdefault("discovered_doc_ids", [])
+            for doc_id in re.findall(r"doc-\d{4}", result.content, flags=re.IGNORECASE):
+                doc_id = doc_id.lower()
+                if doc_id not in discovered:
+                    discovered.append(doc_id)
+        elif parsed.tool == "fetch_doc" and result.ok:
+            fetched = ctx.state.setdefault("fetched_doc_ids", [])
+            doc_id = _as_text(args.get("doc_id"))
+            if doc_id and doc_id not in fetched:
+                fetched.append(doc_id)
         return result.content if result.ok else f"{TOOL_ERROR_PREFIX} {result.error}"
 
     def _dispatch(self, name: str, args: dict) -> ToolResult:

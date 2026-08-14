@@ -91,4 +91,60 @@ class Critic(Middleware):
         #     claims = [], citations = [], và viết lại "answer" nói rõ là
         #     không đủ căn cứ.
         #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims:
+            return report
+
+        observed = ctx.observed_text
+        kept = []
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+            text = claim.get("text")
+            if isinstance(text, str) and text and text in observed:
+                kept.append(claim)
+                continue
+            if not isinstance(text, str):
+                continue
+            pair = None
+            for marker in (" và ", " nhưng ", "; "):
+                start = 0
+                while (cut := text.find(marker, start)) >= 0:
+                    left, right = text[:cut], text[cut + len(marker):]
+                    left_docs = [
+                        d for d in ctx.corpus.docs
+                        if d.body in observed and any(left in line for line in d.body.splitlines())
+                    ]
+                    right_docs = [
+                        d for d in ctx.corpus.docs
+                        if d.body in observed and any(right in line for line in d.body.splitlines())
+                    ]
+                    pair = next(
+                        ((left, right, a, b) for a in left_docs for b in right_docs
+                         if a.doc_id != b.doc_id),
+                        None,
+                    )
+                    if pair:
+                        break
+                    start = cut + 1
+                if pair:
+                    break
+            if pair:
+                left, right, left_doc, right_doc = pair
+                kept.extend((
+                    {**claim, "text": left, "doc_id": left_doc.doc_id},
+                    {**claim, "text": right, "doc_id": right_doc.doc_id},
+                ))
+                report["abstain"] = True
+
+        report["claims"] = kept
+        report["citations"] = sorted({
+            claim.get("doc_id") for claim in kept
+            if isinstance(claim.get("doc_id"), str)
+        })
+        if not kept:
+            report.update(
+                answer="Không đủ căn cứ trong các tài liệu đã đọc để trả lời.",
+                claims=[], citations=[], abstain=True,
+            )
+        return report
