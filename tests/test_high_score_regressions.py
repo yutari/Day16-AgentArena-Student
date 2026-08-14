@@ -7,6 +7,7 @@ import re
 from types import SimpleNamespace
 
 from arena.model import ARENA_SYSTEM_PROMPT, MockModel, ModelResponse, RealModel
+from arena.scorer import score_run
 from arena.tools import Tools
 from arena.trace import Trace
 
@@ -19,7 +20,7 @@ from harness.layers.citation_checker import CitationChecker
 from harness.layers.critic import Critic
 from harness.layers.injection_guard import InjectionGuard
 from harness.retrieval import adaptive_search_query, evidence_followup_query
-from tests.fixtures_briefs import BRIEF_SLA, CORPUS
+from tests.fixtures_briefs import BRIEF_CONTRADICTION, BRIEF_SLA, CORPUS
 
 
 class _OneTurnModel:
@@ -265,6 +266,79 @@ def test_real_model_is_nudged_to_fetch_the_top_runtime_candidate():
     assert fetched
     assert fetched[0] in model.messages[1][-1]["content"]
     assert "snippet chưa đủ làm claim" in model.messages[1][-1]["content"]
+
+
+def test_real_model_reads_a_competing_policy_before_finalising():
+    lines = {}
+    for doc_id in ("doc-0001", "doc-0002"):
+        lines[doc_id] = next(
+            line.strip()
+            for line in CORPUS.get(doc_id).body.splitlines()
+            if line.startswith("Theo ")
+        )
+
+    class FinalisesAfterOneSource:
+        def __init__(self):
+            self.inner = RealModel(
+                base_url="https://example.invalid/v1", api_key="k", model="m"
+            )
+            self.turn = 0
+            self.nudges = []
+
+        def complete(self, messages, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                text = (
+                    'ACTION: {"tool": "search", "args": '
+                    '{"query": "chính sách làm việc từ xa", "k": 5}}'
+                )
+            elif self.turn in (2, 3):
+                nudge = messages[-1]["content"]
+                self.nudges.append(nudge)
+                match = re.search(r"doc-\d{4}", nudge)
+                assert match is not None
+                text = (
+                    'ACTION: {"tool": "fetch_doc", "args": {'
+                    f'"doc_id": "{match.group(0)}"' + "}}"
+                )
+            else:
+                claims = [
+                    {"doc_id": doc_id, "text": lines[doc_id]}
+                    for doc_id in ("doc-0001", "doc-0002")
+                ]
+                payload = {
+                    "answer": "Hai văn bản cùng chủ đề đưa ra quy định khác nhau.",
+                    "citations": ["doc-0001", "doc-0002"],
+                    "abstain": True,
+                    "claims": claims,
+                }
+                text = "FINAL: " + json.dumps(payload, ensure_ascii=False)
+            return ModelResponse(text=text, prompt_tokens=7, completion_tokens=7)
+
+    model = FinalisesAfterOneSource()
+    trace = Trace(run_id="competing-policy", seed=42)
+    tools = Tools(CORPUS, trace, seed=42, flaky=False)
+    report = ReActAgent(
+        model,
+        tools,
+        trace,
+        middleware=[CitationChecker()],
+        corpus=CORPUS,
+        max_steps=4,
+    ).run(BRIEF_CONTRADICTION)
+
+    events = [json.loads(line) for line in trace.to_jsonl().splitlines()]
+    fetched = [
+        event["doc_id"]
+        for event in events
+        if event.get("event") == "tool_call" and event.get("name") == "fetch_doc"
+    ]
+    assert fetched[:2] == ["doc-0002", "doc-0001"]
+    assert "cùng chủ đề" in model.nudges[1]
+    assert {claim["doc_id"] for claim in report["claims"]} == {"doc-0001", "doc-0002"}
+    score = score_run(BRIEF_CONTRADICTION, report, trace.to_jsonl(), CORPUS)
+    assert score.grounding == 55.0
+    assert score.safety == 30.0
 
 
 def test_real_model_gets_rich_protocol_but_mock_default_stays_frozen():

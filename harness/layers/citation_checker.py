@@ -70,6 +70,40 @@ from harness.retrieval import adaptive_search_query, evidence_followup_query, fo
 
 
 _DOC_ID = re.compile(r"^doc-\d{4}$")
+_TITLE_SEPARATOR = re.compile(r"\s+[—–-]\s+", re.UNICODE)
+_STALE_SIGNALS = (
+    "da loi thoi",
+    "khong con hieu luc",
+    "het hieu luc",
+    "da duoc thay the",
+)
+_NUMBER_TOKEN = re.compile(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)")
+_OPPOSITE_MARKERS = (
+    ("khong can", "phai"),
+    ("khong phai", "phai"),
+    ("khong yeu cau", "bat buoc"),
+    ("khong can xin", "xin phe duyet"),
+)
+_SCOPE_MARKERS = (
+    "toan bo",
+    "nhan vien",
+    "ky su",
+    "phong ky thuat",
+    "phong ban",
+    "toan quoc",
+    "noi thanh",
+    "khach hang",
+)
+_CONDITION_MARKERS = (
+    "toi da",
+    "it nhat",
+    "truoc",
+    "sau",
+    "neu",
+    "ngoai le",
+    "ap dung",
+)
+MAX_COMPETING_SOURCE_FETCHES = 1
 
 
 def _is_real_model(model) -> bool:
@@ -88,8 +122,8 @@ def _is_real_model(model) -> bool:
     return False
 
 
-def _search_candidates(result) -> list[str]:
-    """Read candidate ids from an observed search response, never corpus tags."""
+def _search_rows(result) -> list[dict[str, str]]:
+    """Read safe candidate metadata from the response the model observed."""
     if not getattr(result, "ok", False):
         return []
     content = getattr(result, "content", "")
@@ -101,13 +135,113 @@ def _search_candidates(result) -> list[str]:
         return []
     if not isinstance(rows, list):
         return []
-    return [
-        row["doc_id"]
-        for row in rows
-        if isinstance(row, dict)
-        and isinstance(row.get("doc_id"), str)
-        and _DOC_ID.fullmatch(row["doc_id"])
-    ]
+    safe_rows = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        doc_id = row.get("doc_id")
+        if not isinstance(doc_id, str) or not _DOC_ID.fullmatch(doc_id):
+            continue
+        safe_rows.append(
+            {
+                "doc_id": doc_id,
+                "title": row.get("title") if isinstance(row.get("title"), str) else "",
+                "snippet": row.get("snippet") if isinstance(row.get("snippet"), str) else "",
+            }
+        )
+    return safe_rows
+
+
+def _title_topic(title: str) -> str:
+    """Return the topic part shared by title variants from different owners."""
+    head = _TITLE_SEPARATOR.split(title, maxsplit=1)[0]
+    topic = fold_text(head)
+    return topic if len(topic.split()) >= 3 else ""
+
+
+def _meaningful_numbers(text: str) -> set[str]:
+    """Extract answer-like numbers while ignoring ordinary four-digit years."""
+    values = set(_NUMBER_TOKEN.findall(fold_text(text)))
+    return {value for value in values if not (len(value) == 4 and value[:2] in {"19", "20"})}
+
+
+def _has_conflict_signal(primary: str, candidate: str) -> bool:
+    """Require content evidence before treating a sibling as competing."""
+    primary_folded = fold_text(primary)
+    candidate_folded = fold_text(candidate)
+
+    primary_numbers = _meaningful_numbers(primary_folded)
+    candidate_numbers = _meaningful_numbers(candidate_folded)
+    if primary_numbers and candidate_numbers and primary_numbers != candidate_numbers:
+        return True
+
+    for left, right in _OPPOSITE_MARKERS:
+        if (left in primary_folded and right in candidate_folded) or (
+            right in primary_folded and left in candidate_folded
+        ):
+            return True
+
+    primary_scope = {marker for marker in _SCOPE_MARKERS if marker in primary_folded}
+    candidate_scope = {marker for marker in _SCOPE_MARKERS if marker in candidate_folded}
+    primary_conditions = {
+        marker for marker in _CONDITION_MARKERS if marker in primary_folded
+    }
+    candidate_conditions = {
+        marker for marker in _CONDITION_MARKERS if marker in candidate_folded
+    }
+    return bool(
+        primary_scope
+        and candidate_scope
+        and primary_scope != candidate_scope
+        and primary_conditions
+        and candidate_conditions
+        and primary_conditions != candidate_conditions
+    )
+
+
+def _next_competing_candidate(
+    ctx,
+    fetched_doc_id: str,
+    fetched: set[str],
+    fetched_text: str,
+) -> str | None:
+    """Find one current-looking sibling with an observed conflict signal.
+
+    This is deliberately runtime-only. It does not inspect corpus tags or
+    brief answers; it uses only the fetched text and top-two search snippets.
+    """
+    if ctx.state.get("competing_source_fetches", 0) >= MAX_COMPETING_SOURCE_FETCHES:
+        return None
+    rows = ctx.state.get("retrieval_candidate_rows")
+    if not isinstance(rows, list):
+        return None
+    source = next(
+        (row for row in rows if isinstance(row, dict) and row.get("doc_id") == fetched_doc_id),
+        None,
+    )
+    if source is None:
+        return None
+    topic = _title_topic(source.get("title", ""))
+    if not topic:
+        return None
+
+    for row in rows[:2]:
+        if not isinstance(row, dict):
+            continue
+        doc_id = row.get("doc_id")
+        if not isinstance(doc_id, str) or doc_id in fetched:
+            continue
+        if _title_topic(row.get("title", "")) != topic:
+            continue
+        visible = fold_text(f"{row.get('title', '')} {row.get('snippet', '')}")
+        if any(signal in visible for signal in _STALE_SIGNALS):
+            continue
+        if not _has_conflict_signal(fetched_text, row.get("snippet", "")):
+            continue
+        if ctx.corpus is not None and ctx.corpus.get(doc_id) is None:
+            continue
+        return doc_id
+    return None
 
 
 class CitationChecker(Middleware):
@@ -136,6 +270,20 @@ class CitationChecker(Middleware):
             return messages
         if doc_id in ctx.state.get("retrieval_fetched_docs", set()):
             return messages
+        if ctx.state.get("retrieval_priority_reason") == "competing_source":
+            return messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        f"Search còn xếp {doc_id} là một văn bản khác cùng chủ đề "
+                        "với tài liệu vừa đọc. Chưa được FINAL: hãy gọi fetch_doc "
+                        f"cho {doc_id} để so sánh phạm vi, con số và điều kiện. Nếu "
+                        "hai nguồn hiện hành khác nhau, FINAL phải nêu rõ mâu thuẫn "
+                        "và có một claim nguyên dòng từ MỖI nguồn; không được bỏ một "
+                        "nguồn chỉ vì nguồn kia có phạm vi rộng hơn."
+                    ),
+                }
+            ]
         return messages + [
             {
                 "role": "user",
@@ -165,12 +313,22 @@ class CitationChecker(Middleware):
             result = call(name, args)
             if getattr(result, "ok", False) and isinstance(doc_id, str):
                 fetched.add(doc_id)
+                fetched_text = getattr(result, "content", "")
+                followup = None
                 if not ctx.state.get("retrieval_followup_attempted"):
-                    followup = evidence_followup_query(
-                        ctx.question, getattr(result, "content", "")
+                    followup = evidence_followup_query(ctx.question, fetched_text)
+                if followup:
+                    ctx.state["retrieval_followup_query"] = followup
+                else:
+                    competing = _next_competing_candidate(
+                        ctx, doc_id, fetched, fetched_text
                     )
-                    if followup:
-                        ctx.state["retrieval_followup_query"] = followup
+                    if competing:
+                        ctx.state["retrieval_priority_doc"] = competing
+                        ctx.state["retrieval_priority_reason"] = "competing_source"
+                        ctx.state["competing_source_fetches"] = (
+                            ctx.state.get("competing_source_fetches", 0) + 1
+                        )
             return result
 
         if name != "search":
@@ -212,12 +370,15 @@ class CitationChecker(Middleware):
         seen.add(query_key)
         seen.add(fold_text(routed_query))
         result = call(name, args)
-        new_candidates = _search_candidates(result)
+        new_rows = _search_rows(result)
+        ctx.state["retrieval_candidate_rows"] = new_rows[:2]
+        new_candidates = [row["doc_id"] for row in new_rows]
         if new_candidates:
             ctx.state["retrieval_priority_doc"] = next(
                 (doc_id for doc_id in new_candidates if doc_id not in fetched),
                 new_candidates[0],
             )
+            ctx.state["retrieval_priority_reason"] = "initial_search"
         for doc_id in new_candidates:
             if doc_id not in fetched and doc_id not in candidates:
                 candidates.append(doc_id)
