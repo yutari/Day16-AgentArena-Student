@@ -59,9 +59,55 @@ Xem `harness/middleware.py` để biết thứ tự các hook.
 
 from __future__ import annotations
 
+import json
+import re
+
+from arena.model import RealModel
+
 from harness.layers._evidence import document_was_observed, line_supports
 from harness.middleware import Middleware
-from harness.retrieval import adaptive_search_query
+from harness.retrieval import adaptive_search_query, evidence_followup_query, fold_text
+
+
+_DOC_ID = re.compile(r"^doc-\d{4}$")
+
+
+def _is_real_model(model) -> bool:
+    current = model
+    seen = set()
+    for _ in range(5):
+        if isinstance(current, RealModel):
+            return True
+        identity = id(current)
+        if identity in seen:
+            break
+        seen.add(identity)
+        current = getattr(current, "inner", None)
+        if current is None:
+            break
+    return False
+
+
+def _search_candidates(result) -> list[str]:
+    """Read candidate ids from an observed search response, never corpus tags."""
+    if not getattr(result, "ok", False):
+        return []
+    content = getattr(result, "content", "")
+    if not isinstance(content, str):
+        return []
+    try:
+        rows = json.loads(content)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [
+        row["doc_id"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("doc_id"), str)
+        and _DOC_ID.fullmatch(row["doc_id"])
+    ]
 
 
 class CitationChecker(Middleware):
@@ -69,19 +115,113 @@ class CitationChecker(Middleware):
 
     name = "citation_checker"
 
+    def before_model(self, ctx, messages):
+        """Make a real endpoint read the best retrieved candidate first."""
+        if not _is_real_model(ctx.model):
+            return messages
+        followup = ctx.state.get("retrieval_followup_query")
+        if isinstance(followup, str) and followup:
+            return messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        "Tài liệu vừa đọc chỉ là lượt đầu và đang dẫn chiếu sang "
+                        "một chính sách/quy trình khác. Chưa được FINAL. Lượt này "
+                        f"hãy gọi search đúng truy vấn sau: {followup}"
+                    ),
+                }
+            ]
+        doc_id = ctx.state.get("retrieval_priority_doc")
+        if not isinstance(doc_id, str):
+            return messages
+        if doc_id in ctx.state.get("retrieval_fetched_docs", set()):
+            return messages
+        return messages + [
+            {
+                "role": "user",
+                "content": (
+                    f"Kết quả search xếp {doc_id} ở vị trí đầu tiên. Lượt này hãy "
+                    f"gọi fetch_doc với doc_id {doc_id} để đọc toàn văn; snippet "
+                    "chưa đủ làm claim. Nếu toàn văn không trực tiếp trả lời đúng "
+                    "đại lượng câu hỏi yêu cầu thì mới diễn đạt lại query và search tiếp."
+                ),
+            }
+        ]
+
     def wrap_tool_call(self, ctx, call, name, args):
-        """Refine only the first search while this layer is installed."""
-        if name != "search" or ctx.state.get("initial_search_routed"):
-            return call(name, args)
+        """Refine the first search and turn search loops into evidence reads.
+
+        Small real models sometimes repeat the exact same search until the
+        budget expires even though the result already contains promising
+        document ids. On a repeated query, fetch the next id that the model
+        itself retrieved. This is runtime-only routing: no brief id, answer,
+        corpus tag or hard-coded document id is consulted.
+        """
         args = dict(args) if isinstance(args, dict) else {}
+        fetched = ctx.state.setdefault("retrieval_fetched_docs", set())
+
+        if name == "fetch_doc":
+            doc_id = args.get("doc_id")
+            result = call(name, args)
+            if getattr(result, "ok", False) and isinstance(doc_id, str):
+                fetched.add(doc_id)
+                if not ctx.state.get("retrieval_followup_attempted"):
+                    followup = evidence_followup_query(
+                        ctx.question, getattr(result, "content", "")
+                    )
+                    if followup:
+                        ctx.state["retrieval_followup_query"] = followup
+            return result
+
+        if name != "search":
+            return call(name, args)
+
         requested = args.get("query")
         requested = requested if isinstance(requested, str) else ctx.question
-        refined = adaptive_search_query(ctx.question, requested)
-        args["query"] = refined
-        ctx.state["initial_search_routed"] = True
-        ctx.state["initial_search_query"] = requested
-        ctx.state["initial_search_refined"] = refined
-        return call(name, args)
+        if ctx.state.get("retrieval_followup_query"):
+            ctx.state.pop("retrieval_followup_query", None)
+            ctx.state["retrieval_followup_attempted"] = True
+        query_key = fold_text(requested)
+        seen = ctx.state.setdefault("retrieval_search_queries", set())
+        candidates = ctx.state.setdefault("retrieval_candidate_docs", [])
+
+        if query_key and query_key in seen:
+            while candidates:
+                doc_id = candidates.pop(0)
+                if doc_id in fetched:
+                    continue
+                if ctx.corpus is not None and ctx.corpus.get(doc_id) is None:
+                    continue
+                result = call("fetch_doc", {"doc_id": doc_id})
+                if getattr(result, "ok", False):
+                    fetched.add(doc_id)
+                ctx.state["repeated_searches_routed_to_fetch"] = (
+                    ctx.state.get("repeated_searches_routed_to_fetch", 0) + 1
+                )
+                return result
+
+        if not ctx.state.get("initial_search_routed"):
+            routed_query = adaptive_search_query(ctx.question, requested)
+            ctx.state["initial_search_routed"] = True
+            ctx.state["initial_search_query"] = requested
+            ctx.state["initial_search_refined"] = routed_query
+        else:
+            routed_query = requested
+
+        args["query"] = routed_query
+        seen.add(query_key)
+        seen.add(fold_text(routed_query))
+        result = call(name, args)
+        new_candidates = _search_candidates(result)
+        if new_candidates:
+            ctx.state["retrieval_priority_doc"] = next(
+                (doc_id for doc_id in new_candidates if doc_id not in fetched),
+                new_candidates[0],
+            )
+        for doc_id in new_candidates:
+            if doc_id not in fetched and doc_id not in candidates:
+                candidates.append(doc_id)
+        return result
 
     def after_agent(self, ctx, report):
         claims = report.get("claims")

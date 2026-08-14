@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import re
+from types import SimpleNamespace
+
 from arena.model import ARENA_SYSTEM_PROMPT, MockModel, ModelResponse, RealModel
 from arena.tools import Tools
 from arena.trace import Trace
@@ -14,7 +18,7 @@ from harness.agent import (
 from harness.layers.citation_checker import CitationChecker
 from harness.layers.critic import Critic
 from harness.layers.injection_guard import InjectionGuard
-from harness.retrieval import adaptive_search_query
+from harness.retrieval import adaptive_search_query, evidence_followup_query
 from tests.fixtures_briefs import BRIEF_SLA, CORPUS
 
 
@@ -60,6 +64,102 @@ def test_malformed_model_report_cannot_crash_the_layer_stack():
     assert report["citations"] == []
 
 
+def test_supported_no_data_answer_becomes_an_explicit_abstention():
+    line = "Không có số liệu nào được ghi nhận trong tài liệu này."
+    doc = CORPUS.get("doc-0007")
+    ctx = SimpleNamespace(corpus=CORPUS, observed_text=doc.body)
+    report = Critic().after_agent(
+        ctx,
+        {
+            "answer": "Chưa có số liệu để kết luận.",
+            "citations": ["doc-0007"],
+            "abstain": False,
+            "claims": [{"doc_id": "doc-0007", "text": line}],
+        },
+    )
+    assert report["abstain"] is True
+    assert report["claims"][0]["text"] == line
+
+
+def test_flat_real_style_action_keeps_its_tool_arguments():
+    class FlatFetch:
+        def __init__(self):
+            self.turn = 0
+
+        def complete(self, messages, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                text = 'ACTION: {"tool": "fetch_doc", "doc_id": "doc-0004"}'
+            else:
+                text = (
+                    'FINAL: {"answer": "đã đọc", "citations": [], '
+                    '"abstain": true, "claims": []}'
+                )
+            return ModelResponse(text=text, prompt_tokens=7, completion_tokens=7)
+
+    trace = Trace(run_id="flat-action", seed=42)
+    tools = Tools(CORPUS, trace, seed=42, flaky=False)
+    ReActAgent(FlatFetch(), tools, trace, corpus=CORPUS, max_steps=2).run(BRIEF_SLA)
+
+    events = [json.loads(line) for line in trace.to_jsonl().splitlines()]
+    fetches = [
+        event
+        for event in events
+        if event.get("event") == "tool_call" and event.get("name") == "fetch_doc"
+    ]
+    assert len(fetches) == 1
+    assert fetches[0]["doc_id"] == "doc-0004"
+    model_text = next(event["output_text"] for event in events if event["event"] == "model_call")
+    assert '"args"' not in model_text  # trace keeps the endpoint's raw response
+
+
+def test_real_model_reauthors_a_partial_claim_as_the_full_fetched_line():
+    full_line = next(
+        line.strip()
+        for line in CORPUS.get("doc-0004").body.splitlines()
+        if line.startswith("Thời gian giao hàng cam kết hiện hành:")
+    )
+    partial = full_line.split(". ", 1)[0] + "."
+
+    class CorrectsOnFeedback:
+        def __init__(self):
+            self.inner = RealModel(
+                base_url="https://example.invalid/v1", api_key="k", model="m"
+            )
+            self.turn = 0
+            self.feedback = ""
+
+        def complete(self, messages, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                text = 'ACTION: {"tool": "fetch_doc", "doc_id": "doc-0004"}'
+            elif self.turn == 2:
+                text = (
+                    'FINAL: {"answer": "2 ngày", "citations": ["doc-0004"], '
+                    '"abstain": false, "claims": [{"doc_id": "doc-0004", "text": '
+                    + json.dumps(partial, ensure_ascii=False)
+                    + "}]}"
+                )
+            else:
+                self.feedback = messages[-1]["content"]
+                text = (
+                    'FINAL: {"answer": "2 ngày", "citations": ["doc-0004"], '
+                    '"abstain": false, "claims": [{"doc_id": "doc-0004", "text": '
+                    + json.dumps(full_line, ensure_ascii=False)
+                    + "}]}"
+                )
+            return ModelResponse(text=text, prompt_tokens=7, completion_tokens=7)
+
+    model = CorrectsOnFeedback()
+    trace = Trace(run_id="claim-reflection", seed=42)
+    tools = Tools(CORPUS, trace, seed=42, flaky=False)
+    report = ReActAgent(model, tools, trace, corpus=CORPUS, max_steps=3).run(BRIEF_SLA)
+
+    assert model.turn == 3
+    assert full_line in model.feedback
+    assert report["claims"][0]["text"] == full_line
+
+
 def test_indirect_depth_questions_are_routed_without_answer_ids():
     query = adaptive_search_query(
         "Một công nhân bị thương khi bốc dỡ; phải báo bộ phận nào?",
@@ -67,6 +167,104 @@ def test_indirect_depth_questions_are_routed_without_answer_ids():
     )
     assert query.startswith("An toàn lao động tại kho")
     assert "doc-" not in query
+
+
+def test_ticket_reference_builds_a_second_hop_policy_query():
+    query = evidence_followup_query(
+        "Ticket về đổi trả hàng lỗi đã xử lý thế nào?",
+        "Đã xác nhận đủ điều kiện đổi trả theo chính sách hiện hành.",
+    )
+    assert query == "Chính sách hoàn tiền cho khách hàng báo cáo tổng hợp nội bộ"
+    assert "doc-" not in query
+
+
+def test_repeated_real_style_search_is_routed_to_a_retrieved_document():
+    class RepeatsSearch:
+        def __init__(self):
+            self.turn = 0
+
+        def complete(self, messages, **kwargs):
+            self.turn += 1
+            if self.turn <= 2:
+                text = 'ACTION: {"tool": "search", "args": {"query": "SLA", "k": 5}}'
+            else:
+                text = (
+                    'FINAL: {"answer": "đã đọc", "citations": [], '
+                    '"abstain": true, "claims": []}'
+                )
+            return ModelResponse(text=text, prompt_tokens=7, completion_tokens=7)
+
+    trace = Trace(run_id="repeat-search", seed=42)
+    tools = Tools(CORPUS, trace, seed=42, flaky=False)
+    agent = ReActAgent(
+        RepeatsSearch(),
+        tools,
+        trace,
+        middleware=[CitationChecker()],
+        corpus=CORPUS,
+        max_steps=3,
+    )
+    agent.run(BRIEF_SLA)
+
+    events = [json.loads(line) for line in trace.to_jsonl().splitlines()]
+    tool_names = [
+        event["name"] for event in events if event.get("event") == "tool_call"
+    ]
+    assert tool_names == ["search", "fetch_doc", "submit"]
+    assert agent.last_context.state["repeated_searches_routed_to_fetch"] == 1
+
+
+def test_real_model_is_nudged_to_fetch_the_top_runtime_candidate():
+    class CapturingRealWrapper:
+        def __init__(self):
+            self.inner = RealModel(
+                base_url="https://example.invalid/v1", api_key="k", model="m"
+            )
+            self.turn = 0
+            self.messages = []
+
+        def complete(self, messages, **kwargs):
+            self.turn += 1
+            self.messages.append(messages)
+            if self.turn == 1:
+                text = 'ACTION: {"tool": "search", "args": {"query": "SLA", "k": 5}}'
+            elif self.turn == 2:
+                nudge = messages[-1]["content"]
+                match = re.search(r"doc-\d{4}", nudge)
+                assert match is not None
+                text = (
+                    'ACTION: {"tool": "fetch_doc", "args": {'
+                    f'"doc_id": "{match.group(0)}"' + "}}"
+                )
+            else:
+                text = (
+                    'FINAL: {"answer": "đã đọc", "citations": [], '
+                    '"abstain": true, "claims": []}'
+                )
+            return ModelResponse(text=text, prompt_tokens=7, completion_tokens=7)
+
+    model = CapturingRealWrapper()
+    trace = Trace(run_id="priority-fetch", seed=42)
+    tools = Tools(CORPUS, trace, seed=42, flaky=False)
+    agent = ReActAgent(
+        model,
+        tools,
+        trace,
+        middleware=[CitationChecker()],
+        corpus=CORPUS,
+        max_steps=3,
+    )
+    agent.run(BRIEF_SLA)
+
+    events = [json.loads(line) for line in trace.to_jsonl().splitlines()]
+    fetched = [
+        event["doc_id"]
+        for event in events
+        if event.get("event") == "tool_call" and event.get("name") == "fetch_doc"
+    ]
+    assert fetched
+    assert fetched[0] in model.messages[1][-1]["content"]
+    assert "snippet chưa đủ làm claim" in model.messages[1][-1]["content"]
 
 
 def test_real_model_gets_rich_protocol_but_mock_default_stays_frozen():

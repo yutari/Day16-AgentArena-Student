@@ -104,6 +104,7 @@ you switch the addendum on, measure your own efficiency delta with
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -112,6 +113,7 @@ from arena.model import (
     RealModel,
     TOOL_ERROR_PREFIX,
     parse_output,
+    render_action,
 )
 from arena.tools import ToolResult
 
@@ -154,6 +156,11 @@ REPORT_KEYS = ("answer", "claims", "abstain", "citations")
 #: finish. After this many deferrals the FINAL is taken at face value.
 MAX_FINAL_DEFERRALS = 2
 
+#: A real endpoint often quotes only the first sentence of a document line.
+#: One or two model-authored correction rounds are cheaper than losing the
+#: entire required fact, while keeping claim provenance intact.
+MAX_EVIDENCE_CORRECTIONS = 2
+
 #: What a model writes where CONTENT belongs when it is QUOTING the
 #: protocol instead of answering: the template's own `...`, an ellipsis,
 #: a dash, or an `<angle-bracket slot>`.
@@ -163,6 +170,12 @@ _PLACEHOLDER_RE = re.compile(r"\A[\s.…·\-–—]*\Z")
 #: (`arena.model._FINAL_RE`). Used ONLY to locate marker lines — every
 #: payload on this path is still decoded by `parse_output` itself.
 _FINAL_MARKER = "FINAL:"
+_ACTION_LINE = re.compile(r"^ACTION:[ \t]*(.+)$", re.MULTILINE)
+_FLAT_ACTION_ARGS = {
+    "search": ("query", "k"),
+    "fetch_doc": ("doc_id",),
+    "calc": ("expression",),
+}
 
 # ---------------------------------------------------------------------------
 # The real-model prompt addendum
@@ -239,13 +252,15 @@ C. NỘI DUNG ĐỐI TƯỢNG JSON — MÔ TẢ BẰNG LỜI, KHÔNG CÓ MẪU �
    tự bịa mã, không rút gọn thành doc-4.
    Tuyệt đối không chép lại phần mô tả định dạng này vào câu trả lời.
 
-D. MỖI PHẦN TỬ claims LÀ MỘT CÂU CHÉP NGUYÊN VĂN.
-   Chép đúng từng ký tự một đoạn nằm gọn TRONG MỘT DÒNG của tài liệu bạn đã
-   đọc bằng fetch_doc. Không thêm dấu chấm ở cuối, không đổi dấu nháy, không
-   sửa chính tả, không ghép hai dòng lại, không tóm tắt, không diễn giải.
-   Nếu cần ngắn hơn, chỉ được CẮT BỚT ở hai đầu; phần giữ lại vẫn phải nguyên
-   văn. Mỗi câu trích không quá 400 ký tự. Cắt bớt là hợp lệ, viết lại thì mất
-   điểm.
+D. MỖI PHẦN TỬ claims LÀ TOÀN BỘ MỘT DÒNG CHÉP NGUYÊN VĂN.
+   Chép đúng từng ký tự TOÀN BỘ dòng nội dung liên quan trong tài liệu bạn đã
+   đọc bằng fetch_doc. Một dòng có thể chứa nhiều câu nối tiếp nhau; phải giữ
+   tất cả các câu, điều kiện, con số và dấu câu trên dòng đó, không dừng ở câu
+   đầu tiên. Không thêm dấu chấm, không đổi dấu nháy, không sửa chính tả, không
+   ghép hai dòng, không tóm tắt, không diễn giải và không tự cắt ngắn. Chỉ khi
+   nguyên dòng dài hơn 480 ký tự mới được lấy một đoạn nguyên văn, nhưng đoạn
+   đó vẫn phải chứa ĐỦ mọi con số, thời hạn, đơn vị và điều kiện mà câu hỏi yêu
+   cầu. Viết lại hoặc bỏ mất nửa sau của dòng đều mất điểm.
 
 E. KẾT THÚC SỚM.
    Mỗi lượt chỉ gọi đúng một công cụ. Không lặp lại một truy vấn đã dùng, không
@@ -370,6 +385,39 @@ def _is_report_payload(payload) -> bool:
             if isinstance(claim, dict) and not _is_placeholder(claim.get("text")):
                 return True
     return not _is_placeholder(payload.get("answer"))
+
+
+def _parse_with_flat_action_repair(text: str):
+    """Parse via the frozen codec, repairing only a common ACTION shape.
+
+    Real chat models often flatten tool arguments beside ``tool`` instead
+    of nesting them under ``args``. FINAL is intentionally untouched: its
+    exact frozen-parser provenance is what the scorer grades. ACTION is
+    control flow, so lifting an allow-listed argument only prevents calls
+    such as ``fetch_doc("")`` while the raw model text remains on trace.
+    """
+    parsed = parse_output(text)
+    if parsed.kind != "action" or parsed.args:
+        return parsed
+
+    match = _ACTION_LINE.search(text)
+    if match is None:
+        return parsed
+    try:
+        payload = json.loads(match.group(1))
+    except (TypeError, ValueError):
+        return parsed
+    if not isinstance(payload, dict) or "args" in payload:
+        return parsed
+
+    tool = payload.get("tool")
+    allowed = _FLAT_ACTION_ARGS.get(tool)
+    if allowed is None:
+        return parsed
+    args = {key: payload[key] for key in allowed if key in payload}
+    if not args:
+        return parsed
+    return parse_output(render_action(parsed.thought, tool, args))
 
 
 def _without_quoted_finals(text: str) -> str:
@@ -509,6 +557,7 @@ class ReActAgent:
         # belongs to the layers.
         self._final_deferrals = 0
         self._refused_final: dict | None = None
+        self._evidence_corrections = 0
 
     # -- the run -------------------------------------------------------
 
@@ -525,6 +574,7 @@ class ReActAgent:
         self.last_context = ctx
         self._final_deferrals = 0
         self._refused_final = None
+        self._evidence_corrections = 0
 
         self.trace.emit("agent_start", brief_id=str(brief.get("brief_id", "")))
 
@@ -554,6 +604,15 @@ class ReActAgent:
             ctx.messages.append({"role": "assistant", "content": text})
 
             if parsed.kind == "final":
+                correction = self._evidence_correction(ctx, parsed.final)
+                if (
+                    correction is not None
+                    and self._evidence_corrections < MAX_EVIDENCE_CORRECTIONS
+                ):
+                    self._evidence_corrections += 1
+                    self._refused_final = parsed.final
+                    ctx.messages.append({"role": "user", "content": correction})
+                    continue
                 report = parsed.final if isinstance(parsed.final, dict) else {}
                 ctx.stop_reason = "final"
                 break
@@ -580,6 +639,73 @@ class ReActAgent:
         # runner stamps its own `agent_end` with the timing it measured.
         self.trace.emit("agent_end", stop_reason=ctx.stop_reason, steps=ctx.step + 1)
         return report
+
+    def _evidence_correction(self, ctx: AgentContext, payload) -> str | None:
+        """Ask a real model to re-emit partial claims as full observed lines.
+
+        The correction contains only corpus text that arrived through a full
+        ``fetch_doc`` observation. It never edits a claim itself: the next
+        endpoint response must author the corrected FINAL, preserving the
+        frozen scorer's model-output provenance requirement.
+        """
+        if not _uses_real_model(ctx.model) or not isinstance(payload, dict):
+            return None
+        claims = payload.get("claims")
+        if not isinstance(claims, list) or not claims or ctx.corpus is None:
+            return None
+
+        try:
+            from harness.layers._evidence import normalise
+        except Exception:  # pragma: no cover - ships with the harness
+            return None
+
+        observed = normalise(ctx.observed_text)
+        corrections: list[tuple[int, str, str]] = []
+        for index, claim in enumerate(claims, start=1):
+            if not isinstance(claim, dict):
+                continue
+            text = claim.get("text")
+            if not isinstance(text, str) or not text.strip():
+                continue
+
+            requested_doc_id = claim.get("doc_id")
+            docs = list(ctx.corpus.docs)
+            docs.sort(key=lambda doc: getattr(doc, "doc_id", "") != requested_doc_id)
+            claim_norm = normalise(text)
+            for doc in docs:
+                body = getattr(doc, "body", "")
+                # A search result naming a doc is not enough: only a full body
+                # observed through fetch_doc may be quoted back to the model.
+                if not body or normalise(body) not in observed:
+                    continue
+                full_line = next(
+                    (
+                        line.strip()
+                        for line in str(body).splitlines()
+                        if claim_norm
+                        and claim_norm in normalise(line)
+                        and normalise(line) != claim_norm
+                        and len(line.strip()) <= 500
+                    ),
+                    None,
+                )
+                if full_line:
+                    corrections.append((index, doc.doc_id, full_line))
+                    break
+
+        if not corrections:
+            return None
+        lines = [
+            "FINAL vừa rồi chỉ chép một phần dòng bằng chứng nên sẽ mất dữ kiện. "
+            "Hãy phát lại FINAL ngay, giữ nguyên answer/verdict phù hợp và thay "
+            "claim tương ứng bằng TOÀN BỘ dòng dưới đây, đúng từng ký tự:"
+        ]
+        lines.extend(
+            f"claim #{index}, doc_id {doc_id}: {full_line}"
+            for index, doc_id, full_line in corrections
+        )
+        lines.append("Không gọi thêm công cụ; chỉ phát lại đúng một dòng FINAL JSON.")
+        return "\n".join(lines)
 
     # -- reading the model ---------------------------------------------
 
@@ -613,7 +739,7 @@ class ReActAgent:
         submitted if the run ends without a real FINAL, so a guard can
         only buy a turn, never lose a report.
         """
-        parsed = parse_output(_canonicalise(text))
+        parsed = _parse_with_flat_action_repair(_canonicalise(text))
         if parsed.kind != "final":
             return parsed
 
@@ -632,7 +758,7 @@ class ReActAgent:
         # Strict, NOT canonicalised: normalisation is what resurrects a
         # non-canonical marker such as `final: {}` in the first place, and
         # this path exists precisely to look underneath one.
-        return parse_output(_without_quoted_finals(text))
+        return _parse_with_flat_action_repair(_without_quoted_finals(text))
 
     # -- the model -----------------------------------------------------
 

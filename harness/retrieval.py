@@ -10,7 +10,10 @@ import unicodedata
 TOPIC_ROUTES = (
     ("An toàn lao động tại kho", ("an toan lao dong", "tai nan", "bi thuong", "boc do", "bao ho")),
     ("Cam kết thời gian giao hàng SLA", ("cam ket sla", "thoi gian giao hang", "giao hang noi thanh")),
-    ("Chính sách hoàn tiền cho khách hàng", ("hoan tien", "tra tien", "don giao tre")),
+    (
+        "Chính sách hoàn tiền cho khách hàng",
+        ("hoan tien", "tra tien", "don giao tre", "doi tra hang loi", "doi tra"),
+    ),
     ("Chính sách làm việc từ xa", ("lam viec tu xa", "remote", "xin phe duyet")),
     ("Chính sách lưu trữ dữ liệu khách hàng", ("luu tru du lieu", "du lieu khach hang")),
     ("Chính sách nghỉ phép", ("nghi phep",)),
@@ -76,3 +79,38 @@ def adaptive_search_query(question: str, requested: str) -> str:
     else:
         genre = ""
     return " ".join(part for part in (topic, genre) if part)
+
+
+def evidence_followup_query(question: str, evidence: str) -> str | None:
+    """Turn a ticket/reference document into a second-hop topic query.
+
+    Only topic aliases visible in the runtime question/evidence are used.
+    The support-log topic is excluded because fetching that log was the
+    first hop; the second hop must search the policy/process it references.
+    """
+    folded = fold_text(f"{question} {evidence}")
+    reference_markers = (
+        "theo chinh sach",
+        "theo quy trinh",
+        "van ban hien hanh",
+        "quy dinh hien hanh",
+    )
+    if "ticket" not in folded or not any(marker in folded for marker in reference_markers):
+        return None
+
+    ranked = []
+    for order, (topic, aliases) in enumerate(TOPIC_ROUTES):
+        if topic == "Nhật ký hỗ trợ khách hàng":
+            continue
+        score = sum(
+            max(1, len(alias.split())) ** 2
+            for alias in (fold_text(topic), *aliases)
+            if alias and alias in folded
+        )
+        ranked.append((score, -order, topic))
+    if not ranked:
+        return None
+    score, _, topic = max(ranked)
+    if score <= 0:
+        return None
+    return f"{topic} báo cáo tổng hợp nội bộ"

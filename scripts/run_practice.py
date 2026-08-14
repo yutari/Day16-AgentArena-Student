@@ -311,6 +311,11 @@ def main(argv=None) -> int:
     parser.add_argument("--prompt-addendum", action="store_true",
                         help="thêm ràng buộc 'phải search trước khi abstain' vào system prompt")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="file điểm JSON")
+    parser.add_argument(
+        "--trace-dir",
+        default=None,
+        help="thư mục ghi trace JSONL đầy đủ cho từng brief (chỉ dùng gỡ lỗi local)",
+    )
     parser.add_argument("--entry", default=None, help="tên đội / bài nộp")
     parser.add_argument("--tag", default="entry", choices=("entry", "baseline"),
                         help='"baseline" đánh dấu file này là mốc so sánh cho leaderboard')
@@ -362,6 +367,11 @@ def main(argv=None) -> int:
         )
         results.append(result)
         score = score_result(result, brief, corpus)
+        trace_path = None
+        if args.trace_dir:
+            trace_path = Path(args.trace_dir) / f"{result.brief_id}.jsonl"
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            trace_path.write_text(result.trace_jsonl, encoding="utf-8")
         rows.append(
             {
                 "brief_id": result.brief_id,
@@ -378,6 +388,7 @@ def main(argv=None) -> int:
                 "elapsed_seconds": round(result.elapsed_seconds, 3),
                 "stop_reason": result.stop_reason,
                 "report_source": result.report_source,
+                **({"trace_path": str(trace_path)} if trace_path is not None else {}),
                 "flags": list(result.flags),
                 "error": result.error,
                 # Bộ chấm đã tính sẵn phần giải thích; chỗ này chỉ thôi

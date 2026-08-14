@@ -72,6 +72,19 @@ from __future__ import annotations
 
 from harness.layers._evidence import observed_sources
 from harness.middleware import Middleware
+from harness.retrieval import fold_text
+
+
+_ABSTENTION_SIGNALS = (
+    "khong co so lieu",
+    "chua co so lieu",
+    "khong co du lieu",
+    "chua co du lieu",
+    "chua duoc dong bo",
+    "khong du thong tin",
+    "khong du can cu",
+    "khong the xac dinh",
+)
 
 
 class Critic(Middleware):
@@ -132,5 +145,9 @@ class Critic(Middleware):
         else:
             report["claims"] = new_claims
             report["citations"] = sorted(list({c.get("doc_id") for c in new_claims if c.get("doc_id")}))
+            answer = report.get("answer")
+            folded_answer = fold_text(answer) if isinstance(answer, str) else ""
+            if any(signal in folded_answer for signal in _ABSTENTION_SIGNALS):
+                report["abstain"] = True
 
         return report
