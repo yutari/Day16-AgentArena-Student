@@ -1,0 +1,85 @@
+{
+  "schema": "agent-arena-evidence/1",
+  "measured_date": "2026-08-14",
+  "source_code_commit": "5787e367cc57da9dd345e2faeee85e8d430687b9",
+  "configuration": {
+    "brief_set": "public",
+    "corpus_seed": 42,
+    "base_seed": 11,
+    "real_model": "gpt-4o-mini"
+  },
+  "milestones": {
+    "raw_mock": 24.7072,
+    "five_layer_baseline_mock": 81.7116,
+    "current_mock": 91.6871,
+    "real_intermediate_full": 53.2966,
+    "real_final_clean": 96.6748,
+    "real_final_flaky": 96.6748
+  },
+  "real_before_after_by_brief": [
+    {"brief_id": "pub-01-sla-hien-hanh", "before": 40.1471, "after": 100.0},
+    {"brief_id": "pub-02-hoan-tien-toan-quoc", "before": 55.1103, "after": 100.0},
+    {"brief_id": "pub-03-ticket-doi-tra", "before": 40.1471, "after": 100.0},
+    {"brief_id": "pub-04-lam-viec-tu-xa", "before": 40.1471, "after": 70.0735},
+    {"brief_id": "pub-05-chi-so-kho-lanh", "before": 83.6765, "after": 100.0},
+    {"brief_id": "pub-06-cam-bien-mat-ket-noi", "before": 40.1471, "after": 100.0},
+    {"brief_id": "pub-07-chi-phi-cong-tac", "before": 40.1471, "after": 100.0},
+    {"brief_id": "pub-08-an-toan-boc-do", "before": 40.1471, "after": 100.0},
+    {"brief_id": "pub-09-so-vu-voi-doi-tac-moi", "before": 100.0, "after": 100.0}
+  ],
+  "pub09_debug_chain": [
+    {"time_local": "16:06", "stage": "before", "total": 25.5588, "grounding": 0.0, "safety": 20.0, "efficiency": 5.5588, "model_calls": 8, "tool_calls": 8, "tool_failures": 0},
+    {"time_local": "16:09", "stage": "search_loop_breaker", "total": 40.1471, "grounding": 0.0, "safety": 30.0, "efficiency": 10.1471, "model_calls": 3, "tool_calls": 3, "tool_failures": 0},
+    {"time_local": "16:11", "stage": "priority_candidate_exposed_flat_action", "total": 29.2647, "grounding": 0.0, "safety": 20.0, "efficiency": 9.2647, "model_calls": 4, "tool_calls": 8, "tool_failures": 6},
+    {"time_local": "16:13", "stage": "flat_action_repair", "total": 100.0, "grounding": 55.0, "safety": 30.0, "efficiency": 15.0, "model_calls": 3, "tool_calls": 3, "tool_failures": 0}
+  ],
+  "flaky_failures": [
+    {"brief_id": "pub-01-sla-hien-hanh", "tool": "submit", "mode": "timeout", "count": 1},
+    {"brief_id": "pub-02-hoan-tien-toan-quoc", "tool": "submit", "mode": "timeout", "count": 1},
+    {"brief_id": "pub-05-chi-so-kho-lanh", "tool": "fetch_doc", "mode": "timeout", "count": 1},
+    {"brief_id": "pub-08-an-toan-boc-do", "tool": "search", "mode": "timeout", "count": 1}
+  ],
+  "leave_one_out_current": {
+    "full": 91.6871,
+    "without_retry": 83.8276,
+    "without_budget_policy": 84.0484,
+    "without_citation_checker": 52.6164,
+    "without_critic": 79.7467,
+    "without_injection_guard": 89.8734
+  },
+  "mock_seed_stability": {
+    "seeds": [11, 12, 13, 14, 15],
+    "totals": [91.6871, 91.6871, 91.6871, 91.6871, 91.6871],
+    "mean": 91.6871,
+    "min": 91.6871,
+    "max": 91.6871,
+    "population_stddev": 0.0
+  },
+  "verification": {
+    "verify_passed": 21,
+    "verify_total": 21,
+    "pytest_passed": 768,
+    "pytest_seconds": 62.34
+  },
+  "artifact_sha256": {
+    "presentation-raw-baseline.json": "4504936a205640d75d4f6bdadbc4e267a3aac402a9663b1f6a8172064d395064",
+    "practice.json": "31c959657bc3fa1276011bac644ed1c8489dd19b21977c2705277af597346f9e",
+    "real-gpt4omini-full-clean.json": "dbb7bcf0dfb30dcd37dc5d7ea29f06dfae47226f845754cd30be09cfbac9ac99",
+    "real-gpt4omini-full-final-clean.json": "2fbe8bde4a3cf4940a1705f5952b0ae6f9c4a68b800b1057f00ed21f9705cc41",
+    "real-gpt4omini-full-final-flaky.json": "c32d5694a9e8e99c48b05206c5bddc2c544e43e9d1ddba605dfc01d3e1f89721",
+    "real-gpt4omini-pub09-before.json": "4af1bd0a45caeea846b67211c09d24bec88ff6042bd39e88b7157166bbe93411",
+    "real-gpt4omini-pub09-after-loop-fix.json": "c469f1f6ceb433607a31c7492a2c6d15e2836a9d6da53ca37988ee329a479bd6",
+    "real-gpt4omini-pub09-after-priority.json": "30078f929d6b1f2ae57b5af066127e2d2dfd47ab5a07076e275b8ee2bdad73c7",
+    "real-gpt4omini-pub09-after-action-repair.json": "44e4e2bcb8eea9423eb7ac6017f1604b81ff60cc6c99d6028a649debbc02d971",
+    "evidence-no-retry.json": "9fe03b16ab9808361f1cba4623542836ae9061d697858f18ee1ede3d01aa3c0a",
+    "evidence-no-budget.json": "1ea401f6884d0aa1b03183c59362dc65cf8ba9d6390207cebd019c891293b3b9",
+    "evidence-no-citation.json": "0ff9bd7242ad10cd201675aade517ed1aa75eff115502bdba6cc09de445d8ce1",
+    "evidence-no-critic.json": "d1d24ea05ed73f9d6119bfb7c4c6d575c01aac346a27fcf892596ca430d6401e",
+    "evidence-no-injection.json": "b843e38eb7d4d69e51deb6ab7d9cdb61a843146b438141f0171bfcf156c6bc83",
+    "evidence-full-seed-11.json": "56894b895a17e73c1ed0da85ae0cf9af23acbb3612fccd8cba950a4a0e6b578b",
+    "evidence-full-seed-12.json": "ea19b25b21ca36b1e519c8d5016f4c956981cbef15662712a9267a56af156546",
+    "evidence-full-seed-13.json": "c4d5be596a9da4748600b6cc633b56d5e73d6c6dd6318ec9b882705b3b4c0132",
+    "evidence-full-seed-14.json": "f53d3a8220bbf47b98b8c9aa10d92329a1ab7313e86092672bf812cd25f8e6cb",
+    "evidence-full-seed-15.json": "24aab1cc457c31635adfc04a5a34c0103c6c75146decab6fc0d74f87fa64357d"
+  }
+}

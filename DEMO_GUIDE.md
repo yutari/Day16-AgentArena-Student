@@ -4,6 +4,9 @@ Tài liệu này được viết để có thể đọc từ đầu dù chưa qu
 middleware hay provenance. Phần đầu giúp hiểu bài; phần cuối là kịch bản có thể
 nói gần như nguyên văn khi demo.
 
+Khi cần chứng minh số liệu hoặc mở đúng dòng code, dùng
+[`EVIDENCE_REPORT.md`](EVIDENCE_REPORT.md).
+
 ---
 
 ## 1. Một câu mô tả toàn bộ bài làm
@@ -38,7 +41,7 @@ python3 scripts/selfeval.py --run runs/demo-real.json
 |---|---|---|
 | 1. Bài toán | Agent phải trả lời từ evidence, không chỉ “nói hay” | Grounding + Safety + Efficiency |
 | 2. Baseline | Năm layer tương ứng năm failure mode | 24,71 → 81,71 |
-| 3. Khoảng cách mock–real | Model thật phá schema và lặp control flow | Real lần đầu 53,30; trace `pub-09` 25,56 |
+| 3. Khoảng cách mock–real | Model thật phá schema và lặp control flow | Full trung gian 53,30; trace `pub-09` 25,56 |
 | 4. Nâng cấp | Điều khiển retrieval nhưng không viết nội dung thay model | Multi-hop, ACTION repair, reflection |
 | 5. Kết quả | Cải tiến có số đo trước/sau và chịu được tool flaky | 96,6748 clean = flaky; 21/21; 768 tests |
 | 6. Tính tổng quát | Không dùng brief ID/doc ID/tags; công khai giới hạn | Invariants và contradiction còn 70,07 |
@@ -270,10 +273,10 @@ Khi trình bày, không gọi cả ba là “baseline”. Hãy nói:
 
 ### Vì sao mock cao vẫn chưa đủ?
 
-MockModel luôn xuất ACTION đúng schema và đi theo plan định sẵn. Lần đầu chạy
-full bằng `gpt-4o-mini`, điểm chỉ **53,3024**. Riêng synthesis `pub-09` chỉ
-**25,5588** dù mock nhìn khá đẹp. Trace cho thấy đây không phải scorer “khó” mà
-là các lỗi cụ thể:
+MockModel luôn xuất ACTION đúng schema và đi theo plan định sẵn. Full checkpoint
+`gpt-4o-mini` trung gian chỉ đạt **53,2966**; trước đó synthesis `pub-09` từng
+chỉ đạt **25,5588** dù mock nhìn khá đẹp. Trace cho thấy đây không phải scorer
+“khó” mà là các lỗi cụ thể:
 
 | Quan sát trong trace thật | Tác hại | Sửa tổng quát |
 |---|---|---|
@@ -386,11 +389,11 @@ abstention hơn một câu trả lời tự tin nhưng không có bằng chứng
 | Cấu hình | Điểm | Giảm so với full stack |
 |---|---:|---:|
 | Full stack | 91,6871 | — |
-| Bỏ retry | 77,1773 | −14,5098 |
-| Bỏ budget policy | 84,2484 | −7,4387 |
+| Bỏ retry | 83,8276 | −7,8595 |
+| Bỏ budget policy | 84,0484 | −7,6387 |
 | Bỏ citation checker | 52,6164 | −39,0707 |
 | Bỏ critic | 79,7467 | −11,9404 |
-| Bỏ injection guard | 88,0596 | −3,6275 |
+| Bỏ injection guard | 89,8734 | −1,8137 |
 
 Lưu ý khi trình bày: mức giảm của CitationChecker đang gồm cả semantic routing,
 không chỉ riêng sửa citation. Không nên dùng con số này để nói quá vai trò layer.

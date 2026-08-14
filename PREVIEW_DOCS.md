@@ -3,6 +3,8 @@
 > Chuẩn bị thuyết trình: đọc [`DEMO_GUIDE.md`](DEMO_GUIDE.md) để học từ khái
 > niệm cơ bản, luồng chạy, năm layer đến kịch bản demo 2 phút/7 phút và câu hỏi
 > phản biện.
+> Số liệu trước/sau, hash artifact và vị trí code nằm trong
+> [`EVIDENCE_REPORT.md`](EVIDENCE_REPORT.md).
 
 ## 1. Mục tiêu
 
@@ -89,8 +91,9 @@ lên **81,7116**, đồng thời mỗi layer có thể bị gỡ riêng để đ
 
 ## 3. Các nâng cấp chiến lược
 
-Baseline giải năm lỗi mô phỏng, nhưng lần đầu đưa `gpt-4o-mini` vào chạy full
-stack chỉ đạt **53,3024/100**. Trace cho thấy model thật có các lỗi hình dạng và
+Baseline giải năm lỗi mô phỏng. Full checkpoint `gpt-4o-mini` trung gian—sau
+khi đã sửa riêng `pub-09` nhưng trước reflection, second-hop và abstention
+fixes—chỉ đạt **53,2966/100**. Trace cho thấy model thật có các lỗi hình dạng và
 control-flow mà MockModel không sinh ra. Chiến lược nâng cấp vì vậy tuân theo
 vòng lặp:
 
@@ -229,20 +232,20 @@ So với baseline 81,7116, bản nâng cấp tăng **9,9755 điểm**.
 | Clean, tắt tool flakiness | **96,6748** | 8 brief đạt 100; contradiction 70,0735 |
 | Scored-like, bật flakiness | **96,6748** | 4 timeout được Retry hấp thụ |
 
-Full real run đầu tiên trước chuỗi critical fix đạt **53,3024**. Sau sửa, cả
-clean và flaky đều đạt **96,6748**. Điều này cho thấy điểm tăng đến từ control
-flow, retrieval và provenance, không phải nhờ tắt lỗi ngẫu nhiên.
+Full real checkpoint trung gian đạt **53,2966**. Sau sửa, cả clean và flaky đều
+đạt **96,6748**. Điều này cho thấy điểm tăng đến từ control flow, retrieval và
+provenance, không phải nhờ tắt lỗi ngẫu nhiên.
 
 ### Leave-one-out
 
 | Cấu hình | Điểm | Giảm so với full stack |
 |---|---:|---:|
 | Full stack | 91,6871 | — |
-| Bỏ retry | 77,1773 | −14,5098 |
-| Bỏ budget policy | 84,2484 | −7,4387 |
+| Bỏ retry | 83,8276 | −7,8595 |
+| Bỏ budget policy | 84,0484 | −7,6387 |
 | Bỏ citation checker | 52,6164 | −39,0707 |
 | Bỏ critic | 79,7467 | −11,9404 |
-| Bỏ injection guard | 88,0596 | −3,6275 |
+| Bỏ injection guard | 89,8734 | −1,8137 |
 
 Năm seed 11–15 đều đạt **91,6871**, độ lệch chuẩn bằng **0** trên public
 practice. Dù vậy, mức giảm rất lớn khi bỏ citation checker đang bao gồm cả đóng
