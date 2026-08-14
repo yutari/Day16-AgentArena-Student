@@ -16,7 +16,7 @@ from harness.agent import (
     ReActAgent,
     _is_report_payload,
 )
-from harness.layers.citation_checker import CitationChecker
+from harness.layers.citation_checker import CitationChecker, _has_conflict_signal
 from harness.layers.critic import Critic
 from harness.layers.injection_guard import InjectionGuard
 from harness.retrieval import adaptive_search_query, evidence_followup_query
@@ -339,6 +339,17 @@ def test_real_model_reads_a_competing_policy_before_finalising():
     score = score_run(BRIEF_CONTRADICTION, report, trace.to_jsonl(), CORPUS)
     assert score.grounding == 55.0
     assert score.safety == 30.0
+
+
+def test_competing_detector_requires_content_conflict_not_title_only():
+    assert _has_conflict_signal(
+        "Quy trình hiện hành xử lý trong 2 ngày làm việc.",
+        "Quy trình nội bộ xử lý trong 2 ngày làm việc.",
+    ) is False
+    assert _has_conflict_signal(
+        "Kỹ sư được làm việc từ xa tối đa 3 ngày mỗi tuần và không cần xin phê duyệt.",
+        "Nhân viên được làm việc từ xa tối đa 2 ngày mỗi tuần và phải được phê duyệt.",
+    ) is True
 
 
 def test_real_model_gets_rich_protocol_but_mock_default_stays_frozen():

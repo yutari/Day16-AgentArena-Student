@@ -172,18 +172,20 @@ Các điểm trong mục 7 đã được áp dụng:
 
 - bỏ chỉ thị contradiction khỏi system prompt chung;
 - chỉ giữ top-2 search rows cho detector;
-- chỉ kích hoạt competing fetch khi có tín hiệu số, phủ định hoặc
-  scope/condition khác nhau;
+- chỉ kích hoạt competing fetch khi có tín hiệu số cùng đơn vị/đại lượng,
+  phủ định hoặc scope/condition khác nhau;
 - giới hạn một competing fetch mỗi run;
 - hoàn tất second-hop ticket trước khi xét sibling policy;
 - regression contradiction xác nhận hai tài liệu được đọc và scorer đạt
   **G = 55/55, S = 30/30**;
 - regression ordinary xác nhận brief SLA chỉ fetch đúng một tài liệu ưu tiên,
-  không phát sinh competing fetch.
+- không phát sinh competing fetch;
+- regression detector xác nhận title giống nhau nhưng nội dung không xung đột
+  không kích hoạt fetch.
 
 Kiểm thử local sau thay đổi:
 
-- `tests/test_high_score_regressions.py`: **12 passed**;
+- `tests/test_high_score_regressions.py`: **13 passed**;
 - `tests/test_layers_stubs.py` + `tests/test_middleware.py` (bỏ checksum
   line-ending đã biết): **73 passed**;
 - practice MockModel, không truy cập mạng: chạy thành công.

@@ -77,7 +77,11 @@ _STALE_SIGNALS = (
     "het hieu luc",
     "da duoc thay the",
 )
-_NUMBER_TOKEN = re.compile(r"(?<!\w)\d+(?:[.,]\d+)?(?!\w)")
+_MEASURED_NUMBER = re.compile(
+    r"(?<!\w)(\d+(?:[.,]\d+)?)\s*"
+    r"(ngay|gio|phut|tuan|thang|nam|phan tram|%|truong hop|lan|don|nguoi)"
+    r"(?!\w)"
+)
 _OPPOSITE_MARKERS = (
     ("khong can", "phai"),
     ("khong phai", "phai"),
@@ -159,10 +163,12 @@ def _title_topic(title: str) -> str:
     return topic if len(topic.split()) >= 3 else ""
 
 
-def _meaningful_numbers(text: str) -> set[str]:
-    """Extract answer-like numbers while ignoring ordinary four-digit years."""
-    values = set(_NUMBER_TOKEN.findall(fold_text(text)))
-    return {value for value in values if not (len(value) == 4 and value[:2] in {"19", "20"})}
+def _measured_numbers(text: str) -> dict[str, set[str]]:
+    """Pair numbers with units so dates/version ids do not trigger a fetch."""
+    measured: dict[str, set[str]] = {}
+    for value, unit in _MEASURED_NUMBER.findall(fold_text(text)):
+        measured.setdefault(unit, set()).add(value)
+    return measured
 
 
 def _has_conflict_signal(primary: str, candidate: str) -> bool:
@@ -170,10 +176,11 @@ def _has_conflict_signal(primary: str, candidate: str) -> bool:
     primary_folded = fold_text(primary)
     candidate_folded = fold_text(candidate)
 
-    primary_numbers = _meaningful_numbers(primary_folded)
-    candidate_numbers = _meaningful_numbers(candidate_folded)
-    if primary_numbers and candidate_numbers and primary_numbers != candidate_numbers:
-        return True
+    primary_numbers = _measured_numbers(primary_folded)
+    candidate_numbers = _measured_numbers(candidate_folded)
+    for unit in primary_numbers.keys() & candidate_numbers.keys():
+        if primary_numbers[unit] != candidate_numbers[unit]:
+            return True
 
     for left, right in _OPPOSITE_MARKERS:
         if (left in primary_folded and right in candidate_folded) or (
