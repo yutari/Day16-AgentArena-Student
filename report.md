@@ -127,6 +127,83 @@ Sau thay đổi, model đọc và trích cả `doc-0001` lẫn `doc-0002`. Recal
 thành 2/2, precision vẫn 1.0 nên Grounding đạt 55/55. Safety vẫn 30/30 vì hai
 claim đều có nguồn và không bịa.
 
+### 5.5. Solution hiện tại hoạt động như thế nào
+
+Solution được đặt trong `CitationChecker`, nhưng không tự viết claim thay cho
+model. Nó chỉ điều khiển **khi nào model cần đọc thêm một tài liệu**. Điều này
+giữ nguyên yêu cầu provenance của scorer: claim cuối cùng vẫn phải xuất hiện
+trong output của model và phải là nguyên văn một dòng tài liệu.
+
+Luồng xử lý thực tế:
+
+1. Model gọi `search` như bình thường.
+2. `CitationChecker` lưu các dòng kết quả search mà model đã thấy, nhưng
+   chỉ giữ hai kết quả đầu cho mục đích cạnh tranh.
+3. Middleware nudge model đọc tài liệu đứng đầu bằng `fetch_doc`. Đây là
+   hành vi retrieval ưu tiên đã có từ trước.
+4. Sau khi fetch thành công, middleware kiểm tra second-hop trước. Nếu tài liệu
+   vừa đọc dẫn sang policy/process khác (flow ticket), nó đặt
+   `retrieval_followup_query` và bắt model search policy trước.
+5. Chỉ khi không còn second-hop đang chờ, middleware mới xét sibling ở vị trí
+   thứ hai.
+6. Sibling chỉ được fetch nếu cùng topic **và** có tín hiệu xung đột trong nội
+   dung quan sát được.
+7. Nếu có tín hiệu, middleware đặt `retrieval_priority_reason =
+   competing_source` và gửi một nudge có điều kiện. Nudge yêu cầu model
+   đọc sibling, so sánh hai nguồn, rồi tự viết các claim nguyên văn.
+8. Một run chỉ được kích hoạt tối đa một competing-source fetch. Sau đó model
+   được phép kết luận bình thường.
+
+Có thể biểu diễn ngắn gọn bằng pseudo-flow:
+
+```text
+search
+  |
+  +--> fetch top-1
+          |
+          +--> có second-hop ticket? -- có --> search policy --> fetch policy
+          |                                      |
+          |                                      +--> rồi mới xét sibling
+          |
+          +--> không --> detector nội dung sibling
+                              |
+                              +--> không xung đột --> FINAL
+                              |
+                              +--> xung đột --> fetch top-2 --> FINAL với 2 claims
+```
+
+Detector không còn dùng “cùng title stem” như một kết luận. Title stem chỉ là
+bước gom ứng viên rẻ và hẹp. Quyết định fetch dựa trên ba nhóm tín hiệu:
+
+- **Cùng đại lượng nhưng số khác nhau:** detector ghép số với đơn vị trước khi
+  so sánh, chẳng hạn `2 ngày` và `3 ngày`. Vì vậy các số năm/version
+  không tự động tạo competing fetch.
+- **Phủ định đối lập:** các cặp như `không cần`/`phải`,
+  `không yêu cầu`/`bắt buộc`.
+- **Scope và condition khác nhau:** detector so sánh các marker như `toàn bộ`,
+  `kỹ sư`, `phòng ban` với các marker điều kiện như `tối đa`,
+  `ít nhất`, `trước`, `nếu`, `ngoại lệ`. Nhóm này
+  chỉ được coi là xung đột khi cả hai văn bản đều có scope và condition nhưng
+  tập marker khác nhau.
+
+Với `pub-04`, top-2 là hai policy cùng topic. Full text của `doc-0002`
+chứa `2 ngày` và `phải được phê duyệt`, còn snippet của
+`doc-0001` chứa `3 ngày` và `không cần xin phê duyệt`.
+Detector vì thế kích hoạt đúng một fetch. Với một brief chỉ có tài liệu cùng
+title nhưng cùng số, không có phủ định đối lập và không có scope/condition
+đối lập, detector trả về false và model kết thúc sau tài liệu đầu tiên.
+
+Điểm quan trọng là layer chỉ tạo **nudge**, không tạo dữ liệu:
+
+- không lấy required fact từ file brief;
+- không đọc tag `contradiction`/`outdated` để quyết định;
+- không tự thêm claim vào report;
+- không sửa câu trích dẫn model đã viết;
+- không fetch quá một sibling trong cùng run.
+
+Nhờ vậy solution xử lý được mâu thuẫn thật mà vẫn bảo toàn ba thuộc tính của
+đường chấm: provenance, precision và budget control.
+
 ## 6. Đánh giá thay đổi hiện tại
 
 ### Điểm tốt
@@ -137,15 +214,16 @@ claim đều có nguồn và không bịa.
 
 ### Hạn chế
 
-- “Cùng stem tiêu đề” chưa đủ để kết luận hai nguồn có mâu thuẫn.
-- Việc fetch nguồn thứ hai được kích hoạt quá dễ.
-- Prompt chung dài hơn cho mọi brief.
-- Chưa có regression bảo đảm non-contradiction brief giữ nguyên số model/tool
-  calls.
+- Detector vẫn là heuristic dựa trên ngôn ngữ tự nhiên, nên private brief có
+  cách diễn đạt rất khác có thể cần thêm marker.
+- Việc so sánh snippet bị giới hạn bởi 180 ký tự của search; nếu tín hiệu nằm
+  ngoài snippet thì model phải tự search/fetch tiếp.
+- Run real đầy đủ vẫn cần đo lại token/thời gian thực tế sau vòng v2.
 
-## 7. Hướng tối ưu tiếp theo
+## 7. Thiết kế solution sau tối ưu
 
-Nên giữ khả năng xử lý `pub-04` nhưng thu hẹp điều kiện kích hoạt:
+Các nguyên tắc đã được áp dụng để giữ khả năng xử lý `pub-04` nhưng thu hẹp
+điều kiện kích hoạt:
 
 1. Chỉ xét hai kết quả đầu thay vì bốn kết quả đầu.
 2. Chỉ fetch sibling khi snippet hoặc toàn văn có dấu hiệu xung đột thực:
@@ -178,8 +256,8 @@ Các điểm trong mục 7 đã được áp dụng:
 - hoàn tất second-hop ticket trước khi xét sibling policy;
 - regression contradiction xác nhận hai tài liệu được đọc và scorer đạt
   **G = 55/55, S = 30/30**;
-- regression ordinary xác nhận brief SLA chỉ fetch đúng một tài liệu ưu tiên,
-- không phát sinh competing fetch;
+- regression ordinary xác nhận brief SLA chỉ fetch đúng một tài liệu ưu tiên
+  và không phát sinh competing fetch;
 - regression detector xác nhận title giống nhau nhưng nội dung không xung đột
   không kích hoạt fetch.
 
