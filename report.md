@@ -166,7 +166,32 @@ Mục tiêu của vòng sửa tiếp theo là giữ `pub-04 ≈ 97.6`, đồng t
 `pub-02`, `pub-03`, `pub-07`, `pub-08`, `pub-09` trở lại gần 100.
 Nếu đạt được, điểm trung bình lý thuyết của bộ public sẽ tiến gần **99.7**.
 
-## 8. Các lỗi kiểm tra không liên quan trực tiếp
+## 8. Trạng thái triển khai
+
+Các điểm trong mục 7 đã được áp dụng:
+
+- bỏ chỉ thị contradiction khỏi system prompt chung;
+- chỉ giữ top-2 search rows cho detector;
+- chỉ kích hoạt competing fetch khi có tín hiệu số, phủ định hoặc
+  scope/condition khác nhau;
+- giới hạn một competing fetch mỗi run;
+- hoàn tất second-hop ticket trước khi xét sibling policy;
+- regression contradiction xác nhận hai tài liệu được đọc và scorer đạt
+  **G = 55/55, S = 30/30**;
+- regression ordinary xác nhận brief SLA chỉ fetch đúng một tài liệu ưu tiên,
+  không phát sinh competing fetch.
+
+Kiểm thử local sau thay đổi:
+
+- `tests/test_high_score_regressions.py`: **12 passed**;
+- `tests/test_layers_stubs.py` + `tests/test_middleware.py` (bỏ checksum
+  line-ending đã biết): **73 passed**;
+- practice MockModel, không truy cập mạng: chạy thành công.
+
+Run real đầy đủ cần chạy lại bằng API key local để đo chính xác E/token sau
+detector mới.
+
+## 9. Các lỗi kiểm tra không liên quan trực tiếp
 
 Output đính kèm còn có các lỗi môi trường Windows:
 

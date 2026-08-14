@@ -263,7 +263,7 @@ def test_real_model_is_nudged_to_fetch_the_top_runtime_candidate():
         for event in events
         if event.get("event") == "tool_call" and event.get("name") == "fetch_doc"
     ]
-    assert fetched
+    assert len(fetched) == 1
     assert fetched[0] in model.messages[1][-1]["content"]
     assert "snippet chưa đủ làm claim" in model.messages[1][-1]["content"]
 
