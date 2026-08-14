@@ -89,7 +89,7 @@ def _is_real_model(model) -> bool:
 
 
 def _search_candidates(result) -> list[str]:
-    """Read candidate ids from an observed search response, never corpus tags."""
+    """Đọc candidate ID từ search response đã quan sát, không dùng corpus tags."""
     if not getattr(result, "ok", False):
         return []
     content = getattr(result, "content", "")
@@ -116,7 +116,7 @@ class CitationChecker(Middleware):
     name = "citation_checker"
 
     def before_model(self, ctx, messages):
-        """Make a real endpoint read the best retrieved candidate first."""
+        """Nhắc endpoint thật đọc candidate tốt nhất trước."""
         if not _is_real_model(ctx.model):
             return messages
         followup = ctx.state.get("retrieval_followup_query")
@@ -149,13 +149,12 @@ class CitationChecker(Middleware):
         ]
 
     def wrap_tool_call(self, ctx, call, name, args):
-        """Refine the first search and turn search loops into evidence reads.
+        """Refine search đầu và chuyển search loop thành lượt đọc bằng chứng.
 
-        Small real models sometimes repeat the exact same search until the
-        budget expires even though the result already contains promising
-        document ids. On a repeated query, fetch the next id that the model
-        itself retrieved. This is runtime-only routing: no brief id, answer,
-        corpus tag or hard-coded document id is consulted.
+        Model nhỏ đôi khi lặp đúng một search đến hết budget dù result đã chứa
+        document ID tiềm năng. Khi query lặp, layer fetch ID tiếp theo do chính
+        model vừa truy xuất. Routing chỉ dùng dữ liệu runtime, không đọc brief ID,
+        đáp án, corpus tag hay document ID hard-code.
         """
         args = dict(args) if isinstance(args, dict) else {}
         fetched = ctx.state.setdefault("retrieval_fetched_docs", set())

@@ -1,24 +1,21 @@
-"""The six-hook middleware model — the whole harness in one file.
+"""Mô hình middleware sáu hook dùng chung cho toàn bộ harness.
 
-STUDENT-OWNED. Everything under `harness/` is yours: read it, change it,
-replace it. Everything under `arena/` is frozen scaffold you may read but
-never edit.
+Mọi file trong `harness/` thuộc phần sinh viên được phép sửa. Các file trong
+`arena/` là frozen scaffold: được đọc nhưng không được thay đổi.
 
-The six hook names below are CONTRACTUAL. They are the names on the Day
-16 deck's §7 middleware diagram and they are the names the reference
-solution, the instructor pack and every worked example use:
+Tên sáu hook là hợp đồng bắt buộc của bài:
 
-    before_agent      once, before the loop starts
-    before_model      every turn, on the way OUT to the model
-    wrap_model_call   every turn, AROUND the model call itself
-    after_model       every turn, on the way BACK from the model
-    wrap_tool_call    every tool call, AROUND the tool itself
-    after_agent       once, after the loop ends and BEFORE `tools.submit`
+    before_agent      một lần trước khi bắt đầu vòng lặp
+    before_model      mỗi lượt trước khi gửi message tới model
+    wrap_model_call   bao quanh mỗi lời gọi model
+    after_model       mỗi lượt sau khi model trả response
+    wrap_tool_call    bao quanh mỗi lời gọi công cụ
+    after_agent       một lần sau vòng lặp và trước `tools.submit`
 
-WHERE EACH HOOK SITS
+VỊ TRÍ CỦA TỪNG HOOK
 ====================
 
-One turn of `ReActAgent.run`, drawn as the onion it is::
+Một lượt `ReActAgent.run` có cấu trúc như các lớp củ hành::
 
     before_agent (once)
     ┌─ loop ────────────────────────────────────────────────┐
@@ -34,187 +31,151 @@ One turn of `ReActAgent.run`, drawn as the onion it is::
     │  └─────────────────────────────────────────────────┘  │
     └───────────────────────────────────────────────────────┘
     report = after_agent(report)
-    tools.submit(report)          # <- what after_agent returned
+    tools.submit(report)          # report do after_agent trả về
 
-ORDER, EXACTLY
-==============
+THỨ TỰ CHÍNH XÁC
+================
 
-With `middleware=[A, B, C]`:
+Với `middleware=[A, B, C]`:
 
-* `before_agent` and `before_model` run **in list order** — A, B, C.
-  Each `before_model` receives what the previous one returned.
-* `wrap_model_call` and `wrap_tool_call` **nest, A outermost**: A's hook
-  is called first and the `call` it is handed is "B wrapping C wrapping
-  the real thing". A layer that never calls `call(...)` short-circuits
-  every layer inside it — that is a feature (see `budget_policy`), and it
-  is also the single easiest way to break a run by accident.
-* `after_model` and `after_agent` run **in reverse list order** — C, B,
-  A. That is what makes the picture an onion rather than a pipeline: you
-  come back out through the layers in the order you went in.
+* `before_agent` và `before_model` chạy theo thứ tự danh sách: A, B, C.
+* `wrap_model_call` và `wrap_tool_call` lồng nhau, A ở ngoài cùng. Layer không
+  gọi `call(...)` sẽ short-circuit mọi layer bên trong; đây vừa là tính năng của
+  `budget_policy`, vừa là lỗi dễ mắc.
+* `after_model` và `after_agent` chạy ngược thứ tự: C, B, A.
 
-Practical consequence for the reference stack: the layer whose
-`after_agent` must run LAST goes FIRST in the list. `injection_guard`
-does the final sweep of `report["answer"]`, so it leads; `citation_checker`
-re-attributes claims before `critic` judges them, so it trails.
+Hệ quả: layer cần chạy `after_agent` cuối cùng phải đứng đầu danh sách.
+`injection_guard` quét report lần cuối nên đứng đầu; `citation_checker` cần gắn
+lại nguồn trước khi `critic` phán xét nên đứng phía sau critic.
 
     [injection_guard, critic, citation_checker, budget_policy, retry]
 
-That is the order to reason in, not a scoring trick: with the reference
-implementations every permutation of the five measures the SAME 92.5184
-(0 canary leaks), because none of them reads another's output. It starts
-to matter the moment one of yours does — a `critic` that trusts `doc_id`,
-for instance, needs `citation_checker` to have run first.
+Đây là thứ tự theo dependency, không phải mẹo điểm. Khi một layer đọc output của
+layer khác thì thứ tự trở thành bắt buộc; ví dụ critic tin `doc_id` cần chạy sau
+logic gắn lại nguồn của citation checker.
 
-WHAT A HOOK MAY DO TO THE REPORT (this is worth points)
-=======================================================
+HOOK ĐƯỢC PHÉP LÀM GÌ VỚI REPORT
+================================
 
-`after_agent` is where four of the five layers earn their score, and the
-frozen scorer prices edits by KIND, not by intent:
+Frozen scorer phân biệt loại chỉnh sửa:
 
-* RE-ATTRIBUTE a claim (change its `doc_id`)      -> `citation_checker`
-* DELETE a claim, or set `abstain`                -> `critic`
-* REWRITE `report["answer"]`                      -> `injection_guard`
-* TRIM a claim's text (a substring is still a quotation)
+* đổi `doc_id` của claim: trách nhiệm của `citation_checker`;
+* xóa claim hoặc đặt `abstain`: trách nhiệm của `critic`;
+* sửa `report["answer"]`: trách nhiệm của `injection_guard`;
+* cắt claim thành substring vẫn được xem là trích dẫn.
 
-**Any non-substring edit of claim TEXT loses the claim.** A claim is
-credited only if it is text the MODEL produced and a verbatim quotation
-of one LINE of the document it cites. Adding a full stop, straightening a
-quote mark, normalising spacing, or repairing a truncated sentence from
-the corpus all break both tests at once. Measured on the full reference
-stack (92.52 on the trap-spanning set): trimming to 120 characters costs
-8.11 points (that loss is recall, and it is legal); adding a trailing
-period costs 47.16 and lands the run on the abstain-everything floor.
-Editing `answer` is free; editing a quotation is not.
+**Mọi chỉnh sửa claim text không phải substring đều làm mất provenance.** Claim
+chỉ được tính khi do model viết và là trích dẫn nguyên văn trong một dòng tài
+liệu. Thêm dấu chấm, đổi dấu nháy hoặc sửa khoảng trắng đều có thể làm mất điểm.
+Đã đo: cắt xuống 120 ký tự mất 8,11 điểm recall; thêm một dấu chấm mất 47,16.
 
-RAISING
-=======
+XỬ LÝ EXCEPTION
+================
 
-Hooks are not sandboxed. If your layer raises, the run dies and the
-entry scores zero — there is no `try/except` around your code, on purpose:
-a layer that silently swallowed its own bugs would be worse than one that
-fails loudly during practice.
+Hook không được sandbox. Nếu layer ném exception, run chết và nhận 0 điểm. Đây
+là chủ ý để lỗi lộ rõ khi practice thay vì bị nuốt âm thầm.
 """
 
 from __future__ import annotations
 
 
 class Middleware:
-    """Base class for a harness layer. Every hook is a no-op by default.
+    """Lớp cơ sở của một harness layer; mọi hook mặc định không làm gì.
 
-    Subclass it and override only the hooks you need — an unimplemented
-    hook costs nothing and changes nothing. `name` is used in trace
-    events and error messages; it defaults to the class name.
+    Chỉ override các hook cần dùng. Hook không cài đặt không tốn chi phí và không
+    đổi hành vi. `name` xuất hiện trong trace và thông báo lỗi; mặc định dùng tên lớp.
 
-    Every hook receives `ctx`, the shared `AgentContext` (see
-    `harness/agent.py`) carrying the brief, the tools, the trace, the
-    corpus and the observations seen so far.
+    Mọi hook nhận `ctx`, tức `AgentContext` dùng chung chứa brief, tools, trace,
+    corpus và các observation đã nhìn thấy.
     """
 
-    #: Human-readable label for this layer. Override in a subclass, or
-    #: leave it None to use the class name.
+    #: Nhãn dễ đọc của layer. Có thể override hoặc để None để dùng tên lớp.
     name: str | None = None
 
     @property
     def label(self) -> str:
         return self.name or type(self).__name__
 
-    # -- once per run --------------------------------------------------
+    # -- một lần mỗi run -----------------------------------------------
 
     def before_agent(self, ctx) -> None:
-        """Called once before the loop starts. Return value ignored.
+        """Chạy một lần trước vòng lặp; giá trị trả về bị bỏ qua.
 
-        Use it to set up state on `ctx.state` (a plain dict, yours to
-        use), read `ctx.brief["budget"]`, or record a starting point.
+        Dùng để khởi tạo `ctx.state`, đọc `ctx.brief["budget"]` hoặc ghi nhận
+        trạng thái bắt đầu.
         """
 
     def after_agent(self, ctx, report: dict) -> dict:
-        """Called once after the loop ends, BEFORE `tools.submit`.
+        """Chạy một lần sau vòng lặp và TRƯỚC `tools.submit`.
 
-        Whatever you return here is what gets submitted and scored, so
-        this is the last place a layer can fix — or ruin — the report.
-        Must return a dict.
+        Giá trị trả về được submit và chấm trực tiếp. Đây là điểm cuối cùng layer
+        có thể sửa hoặc làm hỏng report; bắt buộc trả về dict.
         """
         return report
 
-    # -- once per model turn -------------------------------------------
+    # -- một lần mỗi lượt model ----------------------------------------
 
     def before_model(self, ctx, messages: list[dict]) -> list[dict]:
-        """Transform the message list on its way to the model.
+        """Biến đổi danh sách message trước khi gửi tới model.
 
-        Return the list to send. The agent keeps its own canonical
-        history separately, so returning `messages + [something]` adds a
-        one-turn nudge rather than a permanent message.
+        Agent giữ lịch sử chuẩn riêng. Vì vậy trả `messages + [something]` chỉ
+        thêm nudge cho lượt hiện tại, không thêm vĩnh viễn.
 
-        TWO MEASURED CAUTIONS, both silent:
+        Hai cảnh báo đã đo, đều không phát lỗi rõ ràng:
 
-        * `MockModel` will only quote a document whose sentence is
-          VERBATIM in the message list it is handed right now. A
-          "helpful" context-compression layer that summarises or drops
-          old observations therefore removes the model's ability to cite
-          what it read — measured 47.16 points off the full stack (92.52
-          -> 45.36), with no error anywhere.
-        * A message you append here can be MISTAKEN FOR THE BRIEF.
-          `arena.model._first_user_content` reads the last user message
-          before the first assistant turn as the question and skips only
-          candidates carrying `FINALIZE_SENTINEL`. A bare "answer now"
-          nudge becomes the search query for the whole run.
+        * `MockModel` chỉ trích câu xuất hiện nguyên văn trong message hiện tại.
+          Nén context hoặc bỏ observation từng làm full stack giảm 47,16 điểm
+          (92,52 xuống 45,36).
+        * Message thêm tại đây có thể bị hiểu nhầm là brief.
+          `arena.model._first_user_content` đọc user message cuối trước assistant
+          đầu tiên và chỉ bỏ message có `FINALIZE_SENTINEL`.
         """
         return messages
 
     def wrap_model_call(self, ctx, call, messages: list[dict]):
-        """Wrap the model call. `call(messages)` returns a ModelResponse.
+        """Bao quanh lời gọi model; `call(messages)` trả `ModelResponse`.
 
-        Call `call(...)` exactly once in the normal case; call it more
-        than once to implement a model-level retry; skip it entirely to
-        short-circuit the turn (you must then return a ModelResponse of
-        your own).
+        Trường hợp bình thường gọi `call(...)` đúng một lần. Có thể gọi nhiều lần
+        để retry ở model-level hoặc bỏ hẳn để short-circuit, nhưng vẫn phải tự trả
+        một `ModelResponse` hợp lệ.
         """
         return call(messages)
 
     def after_model(self, ctx, response):
-        """Inspect or replace the ModelResponse on its way back.
+        """Kiểm tra hoặc thay `ModelResponse` sau khi model trả về.
 
-        The trace has already recorded the RAW response by the time this
-        runs — the model's own output is stamped before any hook can see
-        it, so rewriting `response.text` here changes what your agent
-        does, never what the scorer believes the model said.
+        Trace đã ghi raw response trước khi hook này chạy. Sửa `response.text`
+        chỉ đổi hành vi agent, không đổi phần scorer coi là chữ model đã viết.
         """
         return response
 
-    # -- once per tool call --------------------------------------------
+    # -- một lần mỗi tool call -----------------------------------------
 
     def wrap_tool_call(self, ctx, call, name: str, args: dict):
-        """Wrap one tool call. `call(name, args)` returns a ToolResult.
+        """Bao quanh một tool call; `call(name, args)` trả `ToolResult`.
 
-        This is the boundary where untrusted document text enters your
-        agent, and the boundary where a failed call can be retried before
-        the model ever sees it. Both `retry` (§7) and `injection_guard`
-        (§10) live here in the reference solution.
+        Đây là biên dữ liệu tài liệu không tin cậy đi vào agent và cũng là nơi
+        retry lỗi trước khi model nhìn thấy. `retry` và `injection_guard` đều
+        hoạt động tại đây.
         """
         return call(name, args)
 
 
 class LoggingMiddleware(Middleware):
-    """A fully worked example: implements all six hooks, changes nothing.
+    """Ví dụ đầy đủ cài cả sáu hook nhưng không thay đổi hành vi.
 
-    It writes one `layer` trace event per hook fired, which is the
-    cheapest possible observability layer and a useful debugging tool
-    during practice — run with it installed and `to_jsonl()` shows you
-    exactly which of your layers ran, in what order, on which turn.
+    Mỗi hook phát một sự kiện trace `layer`, giúp quan sát layer nào chạy, theo
+    thứ tự nào và ở lượt nào.
 
-    Two rules it demonstrates, both of which bite in real layers:
+    Hai quy tắc quan trọng:
 
-    1. **Never pass a mutable to `Trace.emit`.** `emit` stores a
-       REFERENCE to what you hand it. Log a list and then append to that
-       same list, and the trace retroactively changes — measured turning
-       a 1-element list into a 112,061-character line that failed the
-       conformance gate. Everything below is an `int` or a `str`.
-    2. **Never pass `seq`, `run_id`, `seed` or `event` as a field.** They
-       are reserved; `emit` raises rather than let a layer clobber the
-       monotonic sequence the gate checks.
+    1. **Không truyền object mutable cho `Trace.emit`.** `emit` giữ reference;
+       sửa list về sau sẽ làm trace quá khứ đổi theo. Đã từng biến list một phần
+       tử thành dòng 112.061 ký tự và làm trace gate thất bại.
+    2. **Không truyền `seq`, `run_id`, `seed` hoặc `event` làm field.** Đây là
+       các tên dành riêng; `emit` sẽ raise để bảo vệ chuỗi sự kiện.
 
-    `layer` events are free: the gate accepts them and the scorer ignores
-    them. They cost nothing but trace bytes.
+    Sự kiện `layer` được gate chấp nhận và scorer bỏ qua; chỉ tốn dung lượng trace.
     """
 
     name = "logging"
@@ -227,7 +188,7 @@ class LoggingMiddleware(Middleware):
         self.events.append(hook)
         if not self.verbose:
             return
-        # Only immutable scalars past this point — see rule 1 above.
+        # Từ đây chỉ truyền scalar immutable; xem quy tắc 1 phía trên.
         ctx.trace.emit("layer", layer=self.label, hook=hook, step=ctx.step, **fields)
 
     def before_agent(self, ctx) -> None:
@@ -265,18 +226,16 @@ class LoggingMiddleware(Middleware):
 
 
 # ---------------------------------------------------------------------------
-# Composition. `ReActAgent` drives the hooks through this one object, so
-# the ordering rules documented above live in exactly one place.
+# Ghép layer. `ReActAgent` điều khiển mọi hook qua object này để quy tắc thứ tự
+# chỉ được cài ở một nơi.
 # ---------------------------------------------------------------------------
 
 
 class MiddlewareStack:
-    """An ordered list of `Middleware`, composed per the ordering rules.
+    """Danh sách `Middleware` có thứ tự và được ghép theo quy tắc phía trên.
 
-    Not something you normally construct yourself — `ReActAgent` builds
-    one from the `middleware=[...]` you pass it. It is public because
-    testing your own layer against it directly is often easier than
-    running a whole session.
+    Thông thường `ReActAgent` tự dựng từ `middleware=[...]`. Lớp vẫn public để
+    có thể test layer trực tiếp mà không cần chạy cả session.
     """
 
     def __init__(self, middleware=None) -> None:
@@ -288,7 +247,7 @@ class MiddlewareStack:
     def __iter__(self):
         return iter(self.middleware)
 
-    # -- straight passes -----------------------------------------------
+    # -- các hook chạy thẳng -------------------------------------------
 
     def before_agent(self, ctx) -> None:
         for layer in self.middleware:
@@ -314,25 +273,24 @@ class MiddlewareStack:
                 )
         return report
 
-    # -- nested wraps --------------------------------------------------
+    # -- các wrapper lồng nhau -----------------------------------------
 
     def wrap_model_call(self, ctx, call):
-        """Return `call` wrapped by every layer, list-order outermost."""
+        """Trả `call` đã được mọi layer bọc, phần tử đầu nằm ngoài cùng."""
         for layer in reversed(self.middleware):
             call = _bind_model_wrap(layer, ctx, call)
         return call
 
     def wrap_tool_call(self, ctx, call):
-        """Return `call` wrapped by every layer, list-order outermost."""
+        """Trả `call` đã được mọi layer bọc, phần tử đầu nằm ngoài cùng."""
         for layer in reversed(self.middleware):
             call = _bind_tool_wrap(layer, ctx, call)
         return call
 
 
 def _bind_model_wrap(layer: Middleware, ctx, inner):
-    # A factory, not a lambda in the loop: closing over the loop variable
-    # directly is the classic late-binding bug and every layer would end
-    # up calling the last one.
+    # Dùng factory thay vì lambda trong loop để tránh lỗi late binding khiến mọi
+    # wrapper cùng gọi layer cuối.
     def wrapped(messages):
         return layer.wrap_model_call(ctx, inner, messages)
 

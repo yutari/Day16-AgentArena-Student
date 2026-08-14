@@ -194,9 +194,8 @@ def main(argv=None) -> int:
                 "model": entry.get("model", "?"),
                 "mean_total": displayed_total,
                 "baseline": displayed_baseline,
-                # Keep the displayed arithmetic auditable: users should be
-                # able to subtract the two visible operands and get this
-                # exact value, regardless of hidden fourth-decimal inputs.
+                # Giữ phép tính hiển thị có thể kiểm toán: lấy hai số đang nhìn
+                # thấy trừ nhau phải ra đúng gap, không phụ thuộc phần thập phân ẩn.
                 "gap": round(displayed_total - displayed_baseline, 2),
                 "verdict": label,
                 "is_baseline": bool(entry.get("baseline") or entry.get("kind") == "baseline"),

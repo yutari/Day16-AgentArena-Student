@@ -163,10 +163,10 @@ failure; không chỉ chọn best run.
 
 | Nâng cấp | Implementation | Regression test | Điều cần chỉ trên màn hình |
 |---|---|---|---|
-| Real-model protocol wiring | [`harness/agent.py`](harness/agent.py#L279), [`harness/agent.py`](harness/agent.py#L294), [`harness/agent.py`](harness/agent.py#L551) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L270) | Unwrap `.inner`, chỉ append addendum một lần, MockModel giữ prompt frozen |
-| Explicit abstention + report validation | [`harness/agent.py`](harness/agent.py#L361) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L51) | `abstain:true` là FINAL hợp lệ; template rỗng vẫn bị từ chối |
-| ACTION phẳng | [`harness/agent.py`](harness/agent.py#L390) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L84) | Allow-list theo tool; raw trace giữ output gốc; FINAL không bị nới |
-| Reflection giữ provenance | [`harness/agent.py`](harness/agent.py#L607), [`harness/agent.py`](harness/agent.py#L643) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L116) | Chỉ dùng full body đã fetch; model phải phát FINAL mới |
+| Real-model protocol wiring | [`harness/agent.py`](harness/agent.py#L218), [`harness/agent.py`](harness/agent.py#L232), [`harness/agent.py`](harness/agent.py#L470) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L270) | Unwrap `.inner`, chỉ append addendum một lần, MockModel giữ prompt frozen |
+| Explicit abstention + report validation | [`harness/agent.py`](harness/agent.py#L292) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L51) | `abstain:true` là FINAL hợp lệ; template rỗng vẫn bị từ chối |
+| ACTION phẳng | [`harness/agent.py`](harness/agent.py#L318) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L84) | Allow-list theo tool; raw trace giữ output gốc; FINAL không bị nới |
+| Reflection giữ provenance | [`harness/agent.py`](harness/agent.py#L525), [`harness/agent.py`](harness/agent.py#L557) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L116) | Chỉ dùng full body đã fetch; model phải phát FINAL mới |
 | Search-loop breaker/top candidate | [`harness/layers/citation_checker.py`](harness/layers/citation_checker.py#L118), [`harness/layers/citation_checker.py`](harness/layers/citation_checker.py#L151) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L181), [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L217) | Candidate lấy từ search response runtime, không có answer doc ID |
 | Semantic query + second hop | [`harness/retrieval.py`](harness/retrieval.py#L9), [`harness/retrieval.py`](harness/retrieval.py#L51), [`harness/retrieval.py`](harness/retrieval.py#L84) | [`tests/test_high_score_regressions.py`](tests/test_high_score_regressions.py#L163) | Router dùng alias chủ đề; đây là giới hạn ontology tĩnh được công khai |
 | Evidence matching | [`harness/layers/_evidence.py`](harness/layers/_evidence.py#L12) | Các test report/critic phía trên | NFC + casefold + whitespace; chỉ document đã observed mới được dùng |
@@ -183,7 +183,7 @@ failure; không chỉ chọn best run.
 2. Mở `citation_checker.py` dòng 188–201: query lặp đổi thành fetch candidate
    do search trả về.
 3. Mở trace bước 29,2647: chỉ ACTION có `doc_id` nằm ngoài `args` và 6 fetch lỗi.
-4. Mở `agent.py` dòng 390–420: ACTION allow-list repair, nhấn mạnh FINAL không
+4. Mở `agent.py` dòng 318–348: ACTION allow-list repair, nhấn mạnh FINAL không
    bị sửa.
 5. Mở trace sau: search → fetch → FINAL, tổng 100.
 6. Mở bảng full clean/flaky: 96,6748 bằng nhau dù flaky có 4 timeout.

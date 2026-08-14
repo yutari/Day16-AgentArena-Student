@@ -1,4 +1,4 @@
-"""Regression tests for the competitive retrieval and report hardening."""
+"""Regression test cho retrieval và report hardening của bản nâng cấp."""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def test_flat_real_style_action_keeps_its_tool_arguments():
     assert len(fetches) == 1
     assert fetches[0]["doc_id"] == "doc-0004"
     model_text = next(event["output_text"] for event in events if event["event"] == "model_call")
-    assert '"args"' not in model_text  # trace keeps the endpoint's raw response
+    assert '"args"' not in model_text  # trace giữ nguyên raw response của endpoint
 
 
 def test_real_model_reauthors_a_partial_claim_as_the_full_fetched_line():

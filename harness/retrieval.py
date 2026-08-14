@@ -1,4 +1,4 @@
-"""Small semantic query router used by the evidence stack."""
+"""Router ngữ nghĩa nhỏ dùng trong evidence stack."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 import unicodedata
 
 
-# Topic aliases only: never brief ids, document ids, required facts or tags.
+# Chỉ chứa alias chủ đề; không chứa brief ID, document ID, required fact hay tag.
 TOPIC_ROUTES = (
     ("An toàn lao động tại kho", ("an toan lao dong", "tai nan", "bi thuong", "boc do", "bao ho")),
     ("Cam kết thời gian giao hàng SLA", ("cam ket sla", "thoi gian giao hang", "giao hang noi thanh")),
@@ -49,7 +49,7 @@ def fold_text(text: str) -> str:
 
 
 def adaptive_search_query(question: str, requested: str) -> str:
-    """Map an indirect question to its canonical topic and document genre."""
+    """Ánh xạ câu hỏi gián tiếp sang chủ đề chuẩn và thể loại tài liệu."""
     folded = fold_text(question)
     ranked = []
     for order, (topic, aliases) in enumerate(TOPIC_ROUTES):
@@ -82,11 +82,10 @@ def adaptive_search_query(question: str, requested: str) -> str:
 
 
 def evidence_followup_query(question: str, evidence: str) -> str | None:
-    """Turn a ticket/reference document into a second-hop topic query.
+    """Biến tài liệu ticket/dẫn chiếu thành query chủ đề ở hop thứ hai.
 
-    Only topic aliases visible in the runtime question/evidence are used.
-    The support-log topic is excluded because fetching that log was the
-    first hop; the second hop must search the policy/process it references.
+    Chỉ dùng alias chủ đề xuất hiện trong question/evidence runtime. Loại chủ đề
+    support log vì đó là hop đầu; hop thứ hai phải tìm policy/process được dẫn chiếu.
     """
     folded = fold_text(f"{question} {evidence}")
     reference_markers = (

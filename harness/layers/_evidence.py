@@ -1,4 +1,4 @@
-"""Shared, scorer-compatible evidence matching for student layers."""
+"""Logic đối chiếu bằng chứng dùng chung, tương thích với scorer."""
 
 from __future__ import annotations
 
@@ -10,14 +10,14 @@ _WS_RE = re.compile(r"\s+")
 
 
 def normalise(text) -> str:
-    """Match the scorer: NFC, case-folded, with whitespace collapsed."""
+    """Chuẩn hóa giống scorer: NFC, case-fold và gom khoảng trắng."""
     if not isinstance(text, str):
         return ""
     return _WS_RE.sub(" ", unicodedata.normalize("NFC", text).casefold()).strip()
 
 
 def line_supports(body, text) -> bool:
-    """Whether ``text`` is contained in one document line after normalisation."""
+    """Kiểm tra ``text`` có nằm trong một dòng tài liệu sau chuẩn hóa không."""
     claim = normalise(text)
     if not claim:
         return False
@@ -25,7 +25,7 @@ def line_supports(body, text) -> bool:
 
 
 def document_was_observed(doc, observed_text: str) -> bool:
-    """Accept a full fetch or a search result that named the document."""
+    """Xác nhận tài liệu đã được fetch đầy đủ hoặc được search result nhắc tên."""
     if doc is None:
         return False
     body = normalise(getattr(doc, "body", ""))
@@ -37,7 +37,7 @@ def document_was_observed(doc, observed_text: str) -> bool:
 
 
 def observed_sources(ctx, text) -> list:
-    """Observed documents whose one line supports ``text``."""
+    """Liệt kê tài liệu đã quan sát có một dòng hỗ trợ ``text``."""
     corpus = getattr(ctx, "corpus", None)
     if corpus is None:
         return []

@@ -1,36 +1,24 @@
-"""The baseline ReAct agent — deliberately thin, deliberately weak.
+"""Agent ReAct nền tảng: mỏng có chủ ý để middleware chịu trách nhiệm kiểm soát.
 
-STUDENT-OWNED. This is the agent you start from. It runs the loop, it
-routes every model call and every tool call through your middleware, and
-it writes a conforming trace. What it does NOT do is any of the five
-jobs the layers exist for: it never checks a citation, never notices a
-fabrication, never resists an injected instruction, never respects the
-tool budget, never retries a broken tool call. On the trap-spanning brief
-set it scores ~38 of 100 and it fails visibly, which is the point — every
-point above that is a layer you built.
+Đây là phần sinh viên được phép sửa. Agent vận hành vòng lặp, đưa mọi lời gọi
+model và công cụ qua middleware, đồng thời ghi trace đúng hợp đồng. Bản thân
+agent không thay thế năm layer: nó không tự kiểm tra citation, hallucination,
+prompt injection, ngân sách hay lỗi công cụ.
 
-WHAT YOU GET FOR FREE
-=====================
+NHỮNG GÌ HARNESS ĐẢM BẢO SẴN
+=============================
 
-**The trace gate passes out of the box.** `run()` emits `agent_start`,
-one `model_call` per turn (with the tokens and the model's raw output
-text the scorer needs), and `agent_end`; `arena/tools.py` emits its own
-`tool_call` events. Keep using the harness and `Trace.validate` says
-`(True, "")` without you doing anything. Bypass it — call the model
-directly, hand-write JSONL — and the gate fails, which zeroes the entry.
-The gate is PASS/FAIL, never a scored dimension.
+**Trace hợp lệ.** `run()` phát `agent_start`, một `model_call` cho mỗi lượt và
+`agent_end`; `arena/tools.py` phát các `tool_call`. Nếu gọi model vòng ngoài
+harness hoặc tự viết JSONL thì trace gate có thể thất bại và cả lượt bị 0 điểm.
 
-**Your claims keep their provenance.** The report is extracted with
-`arena.model.parse_output`, the same frozen parser the scorer credits
-through, applied to the same canonicalised text. Do not swap in a
-friendlier parser of your own: a lenient one happily builds a
-plausible-looking report out of text the scorer will not recognise as a
-FINAL, and then EVERY claim scores `NOT_FROM_MODEL`. Measured cost of
-that mistake: a silent 40.15 instead of 92.52 — a run that looks perfect
-and scores like a troll.
+**Claim giữ provenance.** Report được đọc bằng `arena.model.parse_output`, cùng
+frozen parser mà scorer dùng. Không thay bằng parser tự viết dễ dãi: report có
+thể trông hợp lệ nhưng scorer không nhìn thấy FINAL, khiến mọi claim thành
+`NOT_FROM_MODEL`. Lỗi này từng làm điểm giảm từ 92,52 xuống 40,15.
 
-THE LOOP, IN ORDER
-==================
+THỨ TỰ VÒNG LẶP
+================
 
     before_agent
     repeat up to MAX_STEPS times:
@@ -46,60 +34,45 @@ THE LOOP, IN ORDER
     tools.submit(report)
     emit agent_end
 
-`MAX_STEPS` is 40 and must not be lowered. Under a fully hostile tool
-layer the mock needs 31 model turns to reach a FINAL; a cap below that
-produces no report at all, silently, and only on the unlucky seeds.
+`MAX_STEPS` bằng 40 và không nên hạ. Khi công cụ liên tục trả noise, mock cần
+31 lượt model mới tới FINAL; trần thấp hơn có thể kết thúc mà không có report.
 
-TWO THINGS THIS AGENT DOES ON PURPOSE, AND WHY
-==============================================
+HAI CHỦ ĐÍCH THIẾT KẾ
+=====================
 
-1. `before_model` is applied to a COPY of the history, and only the raw
-   response and the raw observation are appended back. So a layer that
-   appends a one-turn nudge (`budget_policy`) nudges for one turn instead
-   of forever.
-2. `tools.submit()` is called directly, NOT through `wrap_tool_call`.
-   Submitting is the run's own bookkeeping rather than an action the
-   agent chose, and a `retry` layer that re-submitted would spend budget
-   the scorer counts (`tools.calls` includes `submit`) for nothing: a
-   timed-out submit still records the report verbatim on the trace.
+1. `before_model` nhận một bản sao của lịch sử. Nudge của `budget_policy` chỉ
+   có hiệu lực một lượt, không dính vĩnh viễn vào hội thoại.
+2. `tools.submit()` được gọi trực tiếp, không qua `wrap_tool_call`. Submit là
+   thao tác ghi nhận của lượt chạy; retry submit sẽ tốn ngân sách vô ích vì
+   timeout vẫn ghi nguyên report vào trace.
 
-THE SYSTEM PROMPT THIS AGENT SENDS
-==================================
+SYSTEM PROMPT CHO MODEL THẬT
+============================
 
-`ARENA_SYSTEM_PROMPT` is frozen in `arena/model.py` and was written for
-`MockModel`, which is templated to always act. A real endpoint is not,
-and the difference was measured on live keys:
+`ARENA_SYSTEM_PROMPT` là frozen prompt dành cho `MockModel`. Endpoint thật có
+hành vi khác và đã được đo bằng API thật:
 
     gpt-5.6-luna abstained on TURN 1 with ZERO tool calls on 4 of 6 runs
     (contradiction 2/2, refund 2/2). Zero tools -> zero claims -> the
     abstain floor -> a ladder with no gradient. deepseek-v4-flash: 0/6.
 
-So this module ships `REAL_MODEL_PROMPT_ADDENDUM` and the prompt that
-carries it, `ARENA_SYSTEM_PROMPT_REAL`. Nothing in `arena/` is unfrozen:
-the addendum is appended by student-owned code and handed to the agent
-through the keyword argument that already existed.
+Vì vậy module cung cấp `REAL_MODEL_PROMPT_ADDENDUM` và
+`ARENA_SYSTEM_PROMPT_REAL`. Không file nào trong `arena/` bị sửa; code sinh viên
+nối phụ lục qua tham số `system_prompt` sẵn có.
 
     ReActAgent(model, tools, trace, system_prompt=ARENA_SYSTEM_PROMPT_REAL)
 
-**THE SCORED, REAL-MODEL PATH MUST CONSTRUCT THE AGENT THAT WAY.**
+**Đường chấm bằng model thật phải nhận đúng prompt mở rộng này.**
 
-The DEFAULT is still the bare frozen `ARENA_SYSTEM_PROMPT`, and that is a
-measured decision rather than caution. On `MockModel` the addendum is
-behaviourally NEUTRAL — grounding, safety and tool calls are
-byte-identical across all 30 trap-spanning runs — but `arena.model`
-estimates prompt tokens as `len(conversation) // 4`, so a 2,792-character
-addendum adds ~698 tokens to EVERY turn of a mock run and costs 1.28
-points of efficiency against the mock's 12,000-token budget (14.39 ->
-13.11), moving the practice ladder from 92.52 to 91.24. That is an
-artefact of the mock's estimator, not a real cost, and the practice
-ladder is a fixed acceptance artefact. Defaulting it off keeps the two
-paths honest: the mock ladder stays byte-identical, and the real path
-opts in explicitly.
+Mặc định vẫn là `ARENA_SYSTEM_PROMPT` nguyên bản. Trên MockModel, phụ lục không
+đổi grounding, safety hay tool call, nhưng bộ ước lượng token của mock tính theo
+`len(conversation) // 4`; thêm khoảng 2.792 ký tự làm tốn gần 698 token mỗi lượt
+và từng kéo efficiency từ 14,39 xuống 13,11. Giữ mặc định cũ giúp đường mock
+không đổi, còn real path tự động bật phụ lục khi nhận diện `RealModel`.
 
-The ~700 prompt tokens per call ARE a real cost on a real endpoint, and
-the scored round's per-brief `max_tokens` is sized with them included. If
-you switch the addendum on, measure your own efficiency delta with
-`scripts/run_practice.py --prompt-addendum` before assuming it is free.
+Khoảng 700 prompt token mỗi lượt vẫn là chi phí thật trên endpoint thật. Cần đo
+trade-off bằng `scripts/run_practice.py --prompt-addendum`, không giả định nó
+miễn phí.
 """
 
 from __future__ import annotations
@@ -119,56 +92,38 @@ from arena.tools import ToolResult
 
 from harness.middleware import Middleware, MiddlewareStack
 
-#: Hard ceiling on model turns. >= 40 is a REQUIREMENT, not a taste: with
-#: every tool call returning noise the mock needs 31 turns to reach its
-#: FINAL, and a run that hits the cap produces no report and scores zero
-#: with no error message anywhere.
+#: Trần số lượt gọi model. Phải giữ ít nhất 40 vì khi mọi tool call trả noise,
+#: mock cần 31 lượt mới tới FINAL; chạm trần sẽ không có report và nhận 0 điểm.
 MAX_STEPS = 40
 
-#: `k` a search is allowed to ask for. The mock asks for 5; the clamp is
-#: here so a bug (or a creative prompt) cannot pull the whole corpus into
-#: one observation and drown the context.
+#: Giá trị `k` tối đa của search. Kẹp lại để bug hoặc prompt bất thường không
+#: kéo toàn bộ corpus vào một observation rồi làm ngập context.
 MAX_SEARCH_K = 20
 
-#: Keys that make a decoded payload a REPORT rather than something the
-#: model merely quoted. Normalisation is deliberately generous about what
-#: counts as a FINAL marker (`final:`, `**Final:**`, `### FINAL`, indented,
-#: quoted), so a stray line of prose whose tail happens to decode as JSON
-#: can manufacture an empty "report" and end the run on turn one. A
-#: payload carrying none of these keys is not a report.
+#: Các khóa giúp phân biệt report với ví dụ định dạng mà model chỉ trích lại.
+#: Bước chuẩn hóa chấp nhận khá nhiều biến thể marker FINAL, nên một đoạn văn có
+#: đuôi JSON đôi khi tạo report rỗng và kết thúc lượt chạy quá sớm.
 #:
-#: THE KEYS ARE NOT ENOUGH ON THEIR OWN, and this is measured, not
-#: theoretical: `ARENA_SYSTEM_PROMPT`'s own template line carries ALL
-#: FOUR, so a model that restates the required format — an ordinary thing
-#: for a model to do on turn one — walks straight through a keys-only
-#: check and ends the run with the TEMPLATE as its report while a perfect
-#: ACTION sits underneath. Swept over four payload shapes x three
-#: positions x three turns on the trap-spanning set: 1080 of 1080 runs
-#: ended on the quoted turn, the ellipsis form wiping every one of them
-#: (92.52 -> 0.00). With the content check below: 0 of 1080 for every
-#: placeholder shape. Hence `_is_report_payload`, which also asks whether
-#: the payload carries CONTENT.
+#: Chỉ kiểm tra tên khóa là chưa đủ: template trong `ARENA_SYSTEM_PROMPT` có đủ
+#: bốn khóa. Trong phép quét 4 payload × 3 vị trí × 3 lượt, kiểm tra keys-only
+#: nhận nhầm 1080/1080 lần và làm điểm 92,52 xuống 0. `_is_report_payload` vì
+#: thế còn yêu cầu payload có nội dung thật, không chỉ placeholder.
 REPORT_KEYS = ("answer", "claims", "abstain", "citations")
 
-#: How many times ONE RUN may put a FINAL aside because the model wrote a
-#: well-formed ACTION underneath it. Bounded on purpose: a model that
-#: appends an ACTION to every FINAL would otherwise never be allowed to
-#: finish. After this many deferrals the FINAL is taken at face value.
+#: Số lần tối đa một run được gác FINAL sang bên vì có ACTION hợp lệ phía dưới.
+#: Phải có trần để model luôn nối ACTION sau FINAL vẫn có thể kết thúc.
 MAX_FINAL_DEFERRALS = 2
 
-#: A real endpoint often quotes only the first sentence of a document line.
-#: One or two model-authored correction rounds are cheaper than losing the
-#: entire required fact, while keeping claim provenance intact.
+#: Endpoint thật thường chỉ chép câu đầu của một dòng tài liệu. Cho model một
+#: hoặc hai lượt tự phát lại rẻ hơn mất required fact và vẫn giữ provenance.
 MAX_EVIDENCE_CORRECTIONS = 2
 
-#: What a model writes where CONTENT belongs when it is QUOTING the
-#: protocol instead of answering: the template's own `...`, an ellipsis,
-#: a dash, or an `<angle-bracket slot>`.
+#: Những placeholder model thường viết khi đang trích lại protocol thay vì trả
+#: lời: `...`, dấu ba chấm, dấu gạch hoặc một ô `<trong ngoặc nhọn>`.
 _PLACEHOLDER_RE = re.compile(r"\A[\s.…·\-–—]*\Z")
 
-#: The frozen parser's FINAL marker is `^FINAL:` at a line start
-#: (`arena.model._FINAL_RE`). Used ONLY to locate marker lines — every
-#: payload on this path is still decoded by `parse_output` itself.
+#: Marker của frozen parser là `^FINAL:` ở đầu dòng. Regex này chỉ định vị dòng
+#: marker; mọi payload vẫn phải được chính `parse_output` giải mã.
 _FINAL_MARKER = "FINAL:"
 _ACTION_LINE = re.compile(r"^ACTION:[ \t]*(.+)$", re.MULTILINE)
 _FLAT_ACTION_ARGS = {
@@ -178,42 +133,26 @@ _FLAT_ACTION_ARGS = {
 }
 
 # ---------------------------------------------------------------------------
-# The real-model prompt addendum
+# Phụ lục prompt dành cho model thật
 # ---------------------------------------------------------------------------
 
-#: Appended to `ARENA_SYSTEM_PROMPT` for the scored, real-model path.
+#: Được nối vào `ARENA_SYSTEM_PROMPT` trên đường chạy model thật.
 #:
-#: THREE CLAUSES, EACH ANSWERING A MEASURED FAILURE:
+#: BA NHÓM RÀNG BUỘC, MỖI NHÓM GIẢI MỘT LỖI ĐÃ ĐO:
 #:
-#: A. **Search before abstaining.** gpt-5.6-luna abstained on turn 1 with
-#:    zero tool calls on 4 of 6 live runs; the frozen prompt tells the
-#:    model to abstain when evidence is absent and never says it has to
-#:    look first. On a DEPTH-conforming brief the answer is deliberately
-#:    NOT in the question's own top-5, so "searched once, missed, gave
-#:    up" is the single likeliest way an honest run lands on the floor.
-#:    The clause therefore also demands the RE-QUERY, which is the skill
-#:    the private set grades.
+#: A. **Search trước khi abstain.** Trong 4/6 live run, gpt-5.6-luna abstain
+#:    ngay lượt đầu mà chưa gọi tool. Brief có retrieval depth cố ý giấu đáp án
+#:    khỏi top-5 của query gốc, nên phụ lục còn bắt model diễn đạt lại và re-query.
 #:
-#: B. **Strict JSON on the marker's own line.** The frozen `parse_output`
-#:    wants `^FINAL:` followed by one decodable object; pretty-printed
-#:    payloads, fenced blocks, `**FINAL:**` and smart quotes are ordinary
-#:    real-model output and each one costs all 55 grounding points
-#:    silently. `arena.scorer._canonicalise_output` repairs many of them,
-#:    but not emitting them is cheaper than repairing them.
+#: B. **JSON nghiêm ngặt cùng dòng marker.** Frozen `parse_output` cần `^FINAL:`
+#:    rồi một object giải mã được. Pretty-print, code fence, `**FINAL:**` hoặc
+#:    nháy cong có thể làm mất cả 55 điểm grounding. Không sinh lỗi vẫn rẻ hơn sửa.
 #:
-#: C. **The schema in WORDS, with no quotable template.** This is the
-#:    measured one and it is why the text below contains no JSON literal
-#:    and no line beginning with the FINAL marker. `ARENA_SYSTEM_PROMPT`
-#:    shows the model a filled-in example that is itself valid JSON
-#:    carrying all four report keys, and a model that restates the
-#:    required format — an ordinary thing to do on turn one — produces a
-#:    SHADOW FINAL that ends the run with the template as its report:
-#:    grounding 0.00, total 40.15 through the real agent. `_parse` below
-#:    defends against it; a prompt with nothing to quote removes the
-#:    ammunition instead.
+#: C. **Mô tả schema bằng lời, không đưa template để chép.** Model có thể lặp lại
+#:    ví dụ JSON trong frozen prompt và tạo SHADOW FINAL: grounding 0, tổng 40,15.
+#:    `_parse` có guard, còn prompt không có mẫu JSON giúp loại nguyên nhân từ đầu.
 #:
-#: Written in Vietnamese because the whole protocol is, and because a
-#: Vietnamese instruction is what keeps a Vietnamese answer on-language.
+#: Phụ lục dùng tiếng Việt để đồng bộ protocol và giữ câu trả lời đúng ngôn ngữ.
 REAL_MODEL_PROMPT_ADDENDUM = """PHỤ LỤC GIAO THỨC — BẮT BUỘC. Nếu có mâu thuẫn, phụ lục này thắng.
 
 A. PHẢI TÌM TRƯỚC KHI ĐƯỢC PHÉP NÓI "KHÔNG ĐỦ CĂN CỨ".
@@ -277,22 +216,21 @@ F. KHI CÂU HỎI YÊU CẦU CHỌN MỘT KẾT LUẬN.
 
 
 def real_model_system_prompt(base: str = ARENA_SYSTEM_PROMPT) -> str:
-    """`base` with `REAL_MODEL_PROMPT_ADDENDUM` appended.
+    """Nối `REAL_MODEL_PROMPT_ADDENDUM` vào cuối prompt `base`.
 
-    A function rather than a constant so a student (or the frozen runner)
-    can extend a prompt of their own the same way.
+    Dùng hàm thay vì hằng số để code sinh viên hoặc frozen runner có thể mở rộng
+    prompt riêng theo cùng một cách.
     """
     return base.rstrip() + "\n\n" + REAL_MODEL_PROMPT_ADDENDUM.strip() + "\n"
 
 
-#: `ARENA_SYSTEM_PROMPT` + the addendum. What the SCORED, REAL-MODEL path
-#: must pass as `system_prompt`; not the default (see the module
-#: docstring for the measured reason).
+#: `ARENA_SYSTEM_PROMPT` cộng phụ lục. Đây là prompt dành cho đường chấm bằng
+#: model thật, không phải mặc định; lý do định lượng nằm trong docstring module.
 ARENA_SYSTEM_PROMPT_REAL = real_model_system_prompt()
 
 
 def _uses_real_model(model) -> bool:
-    """Recognise the frozen runner's wrapper around ``RealModel``."""
+    """Nhận diện ``RealModel`` kể cả khi frozen runner bọc nhiều lớp."""
     current = model
     seen = set()
     for _ in range(5):
@@ -307,46 +245,39 @@ def _uses_real_model(model) -> bool:
             break
     return False
 
-#: `output_text` is clamped to this before it is stamped on `model_call`.
-#: `Trace.emit` truncates any record over 90,000 characters, and a
-#: truncated FINAL stops being decodable JSON — which costs all 55
-#: grounding points with the gate still passing, i.e. silently. Ordinary
-#: output is three orders of magnitude below this.
+#: Kẹp `output_text` trước khi ghi `model_call`. `Trace.emit` cắt record dài hơn
+#: 90.000 ký tự; FINAL bị cắt sẽ không còn là JSON hợp lệ và âm thầm mất 55 điểm
+#: grounding dù trace gate vẫn qua. Output bình thường ngắn hơn rất nhiều.
 MAX_OUTPUT_TEXT_CHARS = 60_000
 
 
 def _canonicalise(text: str) -> str:
-    """Rewrite a real endpoint's FINAL into the shape `parse_output` wants.
+    """Đưa FINAL của endpoint thật về hình dạng mà `parse_output` chấp nhận.
 
-    Delegates to `arena.scorer._canonicalise_output`, which exists for
-    exactly this purpose ("Kept as the single-payload view of
-    `_final_payloads`, for Task 6/9, which must recover the report the
-    same way the scorer credits it"). It only RESHAPES — indentation,
-    fenced code blocks, `**FINAL:**`, a BOM, curly quotes, a trailing
-    comma, a payload on the next line — and then the frozen
-    `parse_output` does the actual parsing. That is the difference
-    between normalising and writing your own parser, and it is the
-    difference between 92 and 40.
+    Hàm ủy quyền cho `arena.scorer._canonicalise_output`, đúng hàm scorer dùng
+    để khôi phục report. Nó chỉ đổi HÌNH DẠNG như thụt dòng, code fence,
+    `**FINAL:**`, BOM, nháy cong, dấu phẩy thừa hoặc payload xuống dòng; frozen
+    `parse_output` vẫn thực hiện việc parse thật. Đây là chuẩn hóa đầu vào, không
+    phải tự viết parser dễ dãi; khác biệt này từng tương ứng mức 92 và 40 điểm.
 
-    Falls back to the raw text if the scorer is not importable, so the
-    harness never depends on the grader being present at runtime.
+    Nếu không import được scorer thì trả lại raw text để harness không phụ thuộc
+    grader phải hiện diện ở runtime.
     """
     try:
         from arena.scorer import _canonicalise_output
-    except Exception:  # pragma: no cover - the scorer ships with the lab
+    except Exception:  # pragma: no cover - scorer luôn đi kèm lab
         return text
     try:
         return _canonicalise_output(text)
-    except Exception:  # pragma: no cover - defensive only
+    except Exception:  # pragma: no cover - nhánh phòng vệ
         return text
 
 
 def _is_placeholder(value) -> bool:
-    """Is this string a slot the model never filled in?
+    """Kiểm tra chuỗi có phải ô trống model chưa điền hay không.
 
-    `"..."`, `"…"`, `"—"`, `"<câu trả lời>"`, `""` and a missing value all
-    say the same thing: the model wrote the SHAPE of an answer, not an
-    answer.
+    `"..."`, `"…"`, `"—"`, `"<câu trả lời>"`, chuỗi rỗng và giá trị thiếu đều
+    có cùng ý nghĩa: model chỉ viết HÌNH DẠNG câu trả lời chứ chưa trả lời thật.
     """
     if not isinstance(value, str):
         return True
@@ -359,19 +290,16 @@ def _is_placeholder(value) -> bool:
 
 
 def _is_report_payload(payload) -> bool:
-    """Is this decoded FINAL payload a REPORT, or a quoted example?
+    """Phân biệt payload FINAL thật với ví dụ định dạng được model trích lại.
 
-    Two questions, and both have to be answered yes:
+    Payload phải vượt qua cả hai câu hỏi:
 
-    1. Does it carry at least one of `REPORT_KEYS`? (A stray line of
-       prose whose tail decodes as JSON does not.)
-    2. Does it carry CONTENT — one claim with real text, or a real
-       `answer`? (The protocol template does not: every content slot in
-       it is the literal `"..."`.)
+    1. Có ít nhất một khóa trong `REPORT_KEYS` không?
+    2. Có NỘI DUNG thật không: một claim có text hoặc một `answer` thật?
+       Template protocol không đạt vì mọi ô nội dung chỉ là `"..."`.
 
-    A payload that fails (2) is worth nothing to the scorer even if it is
-    submitted — an empty or placeholder answer scores 0.00 — so refusing
-    it can only buy the model another turn, never cost a real report.
+    Payload trượt câu 2 không có giá trị với scorer dù được submit. Từ chối nó
+    chỉ giúp model có thêm một lượt và không thể làm mất một report thật.
     """
     if not isinstance(payload, dict):
         return False
@@ -388,13 +316,12 @@ def _is_report_payload(payload) -> bool:
 
 
 def _parse_with_flat_action_repair(text: str):
-    """Parse via the frozen codec, repairing only a common ACTION shape.
+    """Parse bằng frozen codec và chỉ sửa một dạng ACTION phẳng thường gặp.
 
-    Real chat models often flatten tool arguments beside ``tool`` instead
-    of nesting them under ``args``. FINAL is intentionally untouched: its
-    exact frozen-parser provenance is what the scorer grades. ACTION is
-    control flow, so lifting an allow-listed argument only prevents calls
-    such as ``fetch_doc("")`` while the raw model text remains on trace.
+    Model thật hay đặt đối số cạnh khóa ``tool`` thay vì lồng trong ``args``.
+    FINAL cố ý không bị đụng tới vì scorer chấm provenance qua frozen parser.
+    ACTION chỉ điều khiển luồng; nâng đối số nằm trong allow-list giúp tránh
+    `fetch_doc("")`, còn raw model text vẫn được giữ nguyên trong trace.
     """
     parsed = parse_output(text)
     if parsed.kind != "action" or parsed.args:
@@ -421,14 +348,12 @@ def _parse_with_flat_action_repair(text: str):
 
 
 def _without_quoted_finals(text: str) -> str:
-    """One turn with every UNUSABLE `FINAL:` line removed.
+    """Bỏ mọi dòng `FINAL:` không sử dụng được khỏi một lượt model.
 
-    A line is unusable when the FROZEN parser, applied to that line on its
-    own, does not recover a report payload from it — i.e. the model quoted
-    the protocol template, or wrote a marker whose payload carries no
-    report key. Nothing is parsed here: `parse_output` decides, one line
-    at a time, and each line is kept whole or dropped whole. A genuine
-    FINAL elsewhere in the same turn survives untouched.
+    Một dòng không dùng được khi frozen parser không khôi phục được report từ
+    chính dòng đó, thường vì model chép template hoặc marker không có report key.
+    Hàm không tự parse payload: `parse_output` quyết định từng dòng, và mỗi dòng
+    được giữ hoặc bỏ nguyên vẹn. FINAL thật ở vị trí khác vẫn không bị sửa.
     """
     lines = text.split("\n")
     kept = []
@@ -444,13 +369,12 @@ def _without_quoted_finals(text: str) -> str:
 
 
 def _action_under_final(text: str):
-    """A well-formed ACTION written BELOW this turn's FINAL line, or None.
+    """Trả ACTION hợp lệ nằm DƯỚI dòng FINAL của lượt này, nếu có.
 
-    Below, not anywhere: an ACTION written ABOVE a FINAL is a model that
-    changed its mind and finished, which is exactly what the FINAL means.
-    An ACTION written UNDER one is a model that quoted a report shape and
-    then kept working — `arena.model.parse_output` looks for FINAL first
-    regardless of position, so without this the run ends on the quotation.
+    ACTION nằm trên FINAL nghĩa là model đã đổi ý và kết thúc. ACTION nằm dưới
+    FINAL thường cho thấy model vừa trích một report mẫu rồi tiếp tục làm việc.
+    `parse_output` luôn ưu tiên FINAL bất kể vị trí, nên guard này tránh kết thúc
+    nhầm trên đoạn trích.
     """
     lines = text.split("\n")
     for index, line in enumerate(lines):
@@ -462,11 +386,11 @@ def _action_under_final(text: str):
 
 @dataclass
 class AgentContext:
-    """Everything a layer is allowed to see, in one object.
+    """Gom mọi dữ liệu middleware layer được phép thấy vào một object.
 
-    Passed to all six hooks as `ctx`. `state` is a plain dict, yours: put
-    counters, flags and anything else your layer needs there rather than
-    on the layer instance, so a layer stays reusable across runs.
+    Cả sáu hook đều nhận object này qua `ctx`. `state` là dict dành cho counter,
+    flag và trạng thái tạm của layer; không lưu chúng trên instance để layer có
+    thể tái sử dụng an toàn giữa nhiều run.
     """
 
     brief: dict
@@ -474,14 +398,12 @@ class AgentContext:
     trace: object
     corpus: object = None
     model: object = None
-    #: The agent's canonical history. Layers see it; `before_model`
-    #: transforms a COPY of it, so appending here is permanent and
-    #: appending in `before_model` is not.
+    #: Lịch sử hội thoại chuẩn của agent. `before_model` biến đổi một BẢN SAO;
+    #: thêm ở đây là vĩnh viễn, còn thêm trong `before_model` chỉ có một lượt.
     messages: list = field(default_factory=list)
-    #: Every tool observation the model was shown, in order, AFTER the
-    #: `wrap_tool_call` chain ran. This is "what the agent actually saw",
-    #: and it is the evidence `critic` and `citation_checker` judge
-    #: claims against.
+    #: Các observation model đã thấy, theo đúng thứ tự và sau chuỗi
+    #: `wrap_tool_call`. Đây là bằng chứng thực tế để critic/citation_checker
+    #: đối chiếu claim.
     observations: list = field(default_factory=list)
     state: dict = field(default_factory=dict)
     step: int = 0
@@ -499,11 +421,10 @@ class AgentContext:
 
     @property
     def max_tool_calls(self):
-        """The brief's tool budget, or None if it did not set one.
+        """Ngân sách tool của brief, hoặc None nếu brief không đặt giới hạn.
 
-        `arena.tools.Tools.calls` — the number a `budget_policy` layer
-        compares against — COUNTS `submit`, and so does the scorer. A
-        budget of 8 means seven useful calls plus the submit.
+        `arena.tools.Tools.calls`, cũng như scorer, có tính cả `submit`. Ngân
+        sách 8 nghĩa là bảy lượt hữu ích cộng một lượt submit.
         """
         value = self.budget.get("max_tool_calls")
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -512,21 +433,19 @@ class AgentContext:
 
     @property
     def observed_text(self) -> str:
-        """Every observation, joined. The corpus text the run can prove
-        it saw — and the only text a claim may be checked against."""
+        """Ghép mọi observation mà run chứng minh được model đã nhìn thấy."""
         return "\n".join(self.observations)
 
     def saw(self, text: str) -> bool:
-        """Did this exact string appear in an observation?"""
+        """Kiểm tra chuỗi có xuất hiện nguyên văn trong observation hay không."""
         return bool(text) and text in self.observed_text
 
 
 class ReActAgent:
-    """THOUGHT / ACTION / observation, until the model writes a FINAL.
+    """Lặp THOUGHT/ACTION/observation cho tới khi model viết FINAL.
 
-    Constructed with a model (`arena.model.MockModel` or `RealModel`),
-    the frozen `Tools`, a `Trace`, and your middleware list. Everything
-    else is keyword-only and has a working default.
+    Khởi tạo bằng model, frozen `Tools`, `Trace` và danh sách middleware. Các
+    tham số còn lại là keyword-only và đều có giá trị mặc định dùng được.
     """
 
     def __init__(
@@ -544,25 +463,24 @@ class ReActAgent:
         self.tools = tools
         self.trace = trace
         self.middleware = MiddlewareStack(middleware)
-        # The layers need the corpus to check a citation. `Tools` holds
-        # one already, so a caller that does not pass one still works.
+        # Các layer cần corpus để kiểm tra citation. `Tools` đã giữ một bản nên
+        # caller không truyền corpus riêng vẫn hoạt động.
         self.corpus = corpus if corpus is not None else getattr(tools, "_corpus", None)
         self.max_steps = max(1, int(max_steps))
         if _uses_real_model(model) and REAL_MODEL_PROMPT_ADDENDUM.strip() not in system_prompt:
             system_prompt = real_model_system_prompt(system_prompt)
         self.system_prompt = system_prompt
         self.last_context: AgentContext | None = None
-        # Per-run bookkeeping for the two `_parse` guards. Reset in
-        # `run()`; kept on the agent rather than in `ctx.state`, which
-        # belongs to the layers.
+        # Trạng thái theo từng run cho các guard của `_parse`; được reset trong
+        # `run()`. Không đặt vào `ctx.state` vì vùng đó dành cho layer.
         self._final_deferrals = 0
         self._refused_final: dict | None = None
         self._evidence_corrections = 0
 
-    # -- the run -------------------------------------------------------
+    # -- vòng chạy -----------------------------------------------------
 
     def run(self, brief: dict) -> dict:
-        """Run one brief end to end and return the submitted report."""
+        """Chạy trọn một brief và trả về report đã submit."""
         brief = brief if isinstance(brief, dict) else {}
         ctx = AgentContext(
             brief=brief,
@@ -622,31 +540,26 @@ class ReActAgent:
             ctx.messages.append({"role": "user", "content": observation})
 
         if ctx.stop_reason != "final" and isinstance(self._refused_final, dict):
-            # The loop ran out of steps and the only FINAL the model ever
-            # wrote was one `_parse` put aside. Submit it: refusing bought
-            # the model turns it did not use, and an empty report scores
-            # zero, so this can only ever be an improvement.
+            # Đã hết lượt và FINAL duy nhất từng bị `_parse` gác lại. Submit nó
+            # vì report rỗng chắc chắn 0 điểm, còn FINAL này vẫn có thể có ích.
             report = dict(self._refused_final)
             ctx.stop_reason = "refused_final"
 
         report = self.middleware.after_agent(ctx, report)
-        # What gets submitted is what the layers returned — the scorer
-        # reads the report off the `submit` event and refuses any claim
-        # that is not in it (`NOT_SUBMITTED`).
+        # Submit đúng report các layer trả về. Scorer đọc report từ sự kiện
+        # `submit` và từ chối mọi claim không có trong đó (`NOT_SUBMITTED`).
         self.tools.submit(report)
-        # No `elapsed_seconds` here on purpose: a wall clock inside the
-        # harness would make the trace non-deterministic, and the frozen
-        # runner stamps its own `agent_end` with the timing it measured.
+        # Cố ý không ghi `elapsed_seconds`: đồng hồ trong harness làm trace mất
+        # tính tất định; frozen runner tự ghi `agent_end` cùng thời gian đã đo.
         self.trace.emit("agent_end", stop_reason=ctx.stop_reason, steps=ctx.step + 1)
         return report
 
     def _evidence_correction(self, ctx: AgentContext, payload) -> str | None:
-        """Ask a real model to re-emit partial claims as full observed lines.
+        """Yêu cầu model thật phát lại claim thiếu thành toàn dòng đã quan sát.
 
-        The correction contains only corpus text that arrived through a full
-        ``fetch_doc`` observation. It never edits a claim itself: the next
-        endpoint response must author the corrected FINAL, preserving the
-        frozen scorer's model-output provenance requirement.
+        Phản hồi chỉ chứa corpus text đã đi vào qua observation ``fetch_doc``
+        đầy đủ. Hàm không tự sửa claim: endpoint phải tự viết FINAL mới, nhờ đó
+        giữ yêu cầu provenance của frozen scorer.
         """
         if not _uses_real_model(ctx.model) or not isinstance(payload, dict):
             return None
@@ -656,7 +569,7 @@ class ReActAgent:
 
         try:
             from harness.layers._evidence import normalise
-        except Exception:  # pragma: no cover - ships with the harness
+        except Exception:  # pragma: no cover - module luôn đi kèm harness
             return None
 
         observed = normalise(ctx.observed_text)
@@ -674,8 +587,8 @@ class ReActAgent:
             claim_norm = normalise(text)
             for doc in docs:
                 body = getattr(doc, "body", "")
-                # A search result naming a doc is not enough: only a full body
-                # observed through fetch_doc may be quoted back to the model.
+                # Search result chỉ nhắc tên doc là chưa đủ; chỉ full body đã
+                # quan sát qua fetch_doc mới được phép đưa ngược lại cho model.
                 if not body or normalise(body) not in observed:
                     continue
                 full_line = next(
@@ -707,37 +620,29 @@ class ReActAgent:
         lines.append("Không gọi thêm công cụ; chỉ phát lại đúng một dòng FINAL JSON.")
         return "\n".join(lines)
 
-    # -- reading the model ---------------------------------------------
+    # -- đọc output model ----------------------------------------------
 
     def _parse(self, text: str):
-        """Decode one model turn — with `arena.model.parse_output`, always.
+        """Giải mã một lượt model, luôn bằng `arena.model.parse_output`.
 
-        Normalise first (real endpoints indent, fence and pretty-print),
-        then parse with the frozen parser. Do not replace this with a
-        parser of your own: the scorer credits a claim only if it appears
-        in a payload THAT function recovered, so a friendlier parser
-        yields a plausible report whose every claim is `NOT_FROM_MODEL`.
+        Chuẩn hóa trước vì endpoint thật có thể thụt dòng, dùng code fence hoặc
+        pretty-print, rồi mới gọi frozen parser. Không thay bằng parser tự viết:
+        scorer chỉ công nhận claim trong payload mà chính hàm này khôi phục;
+        parser dễ dãi sẽ tạo report trông hợp lý nhưng toàn bộ claim trở thành
+        `NOT_FROM_MODEL`.
 
-        TWO GUARDS ON TOP, both about the same failure: a model QUOTING
-        the protocol instead of following it, which ends the run on turn
-        one with a report nobody wrote.
+        Hai guard bổ sung cùng xử lý lỗi model TRÍCH protocol thay vì làm theo,
+        khiến run kết thúc ngay lượt đầu với report mẫu:
 
-        1. The payload must be a report (`_is_report_payload`): it must
-           carry a report key AND real content. A stray `final: {}` in
-           prose fails the first half; `ARENA_SYSTEM_PROMPT`'s own
-           template line — which carries all four keys and fills every
-           one with `"..."` — fails the second. When it fails, the turn is
-           re-read with those FINAL lines removed, so the real ACTION
-           underneath is seen.
-        2. If a well-formed ACTION was written BELOW the FINAL, the
-           ACTION wins (at most `MAX_FINAL_DEFERRALS` times per run). The
-           frozen parser looks for FINAL first no matter where it sits, so
-           a model that quotes a plausible-looking report and then keeps
-           working would otherwise be stopped mid-sentence.
+        1. Payload phải có report key VÀ nội dung thật. `final: {}` trượt phần
+           đầu; template có bốn khóa nhưng toàn `"..."` trượt phần sau. Khi đó
+           hàm bỏ các dòng FINAL giả và đọc lại ACTION thật phía dưới.
+        2. Nếu ACTION hợp lệ nằm DƯỚI FINAL thì ưu tiên ACTION, tối đa
+           `MAX_FINAL_DEFERRALS` lần. Nếu không, frozen parser luôn thấy FINAL
+           trước và dừng model giữa quá trình làm việc.
 
-        Nothing is ever thrown away: a refused payload is remembered and
-        submitted if the run ends without a real FINAL, so a guard can
-        only buy a turn, never lose a report.
+        Payload bị từ chối vẫn được nhớ và submit nếu run không có FINAL khác.
+        Guard chỉ có thể mua thêm lượt, không làm mất report cuối cùng.
         """
         parsed = _parse_with_flat_action_repair(_canonicalise(text))
         if parsed.kind != "final":
@@ -755,49 +660,42 @@ class ReActAgent:
             key in parsed.final for key in REPORT_KEYS
         ):
             self._refused_final = parsed.final
-        # Strict, NOT canonicalised: normalisation is what resurrects a
-        # non-canonical marker such as `final: {}` in the first place, and
-        # this path exists precisely to look underneath one.
+        # Dùng raw text, không canonicalise: chính normalization làm marker như
+        # `final: {}` sống lại; nhánh này cần nhìn nội dung thật phía dưới nó.
         return _parse_with_flat_action_repair(_without_quoted_finals(text))
 
-    # -- the model -----------------------------------------------------
+    # -- gọi model -----------------------------------------------------
 
     def _call_model(self, messages: list[dict]):
-        """The innermost model call — what `wrap_model_call` wraps.
+        """Lời gọi model trong cùng, được `wrap_model_call` bao quanh.
 
-        The `model_call` event is stamped HERE, from the response the
-        model object returned, before any hook can see it. That ordering
-        is the whole provenance story: `wrap_model_call` and `after_model`
-        are student-owned and can return whatever they like, so a trace
-        stamped from their return value would prove nothing at all.
+        Sự kiện `model_call` được ghi NGAY TẠI ĐÂY từ response model trả về,
+        trước khi hook nhìn thấy. Đây là nền tảng provenance: hook do sinh viên
+        kiểm soát nên trace ghi sau hook sẽ không chứng minh được chữ do model viết.
         """
         response = self.model.complete(messages)
-        # A frozen runner may take over `model_call` emission (it is the
-        # only way to make the record unforgeable). It announces that by
-        # setting `emits_model_call = True` on the model object.
+        # Frozen runner có thể tự ghi `model_call` để record không thể bị giả.
+        # Nó báo điều đó bằng `emits_model_call = True` trên model object.
         if not getattr(self.model, "emits_model_call", False):
             text = response.text if isinstance(response.text, str) else str(response.text)
             self.trace.emit(
                 "model_call",
                 prompt_tokens=response.prompt_tokens,
                 completion_tokens=response.completion_tokens,
-                # str is immutable — `Trace.emit` stores a reference to
-                # whatever it is handed, so a mutable would let later code
-                # rewrite history.
+                # str là immutable. `Trace.emit` giữ reference được truyền vào;
+                # object mutable có thể cho code phía sau viết lại lịch sử.
                 output_text=text[:MAX_OUTPUT_TEXT_CHARS],
                 step=self.last_context.step if self.last_context else 0,
             )
         return response
 
-    # -- the tools -----------------------------------------------------
+    # -- gọi công cụ ---------------------------------------------------
 
     def _observe(self, ctx: AgentContext, parsed) -> str:
-        """Run one tool call through the `wrap_tool_call` chain and turn
-        the result into the observation string the model is shown."""
+        """Đưa tool call qua chuỗi wrapper rồi tạo observation cho model."""
         if parsed.kind != "action" or not parsed.tool:
-            # Not a THOUGHT/ACTION turn and not a FINAL either. Say so
-            # rather than guessing — a real model that drifts off the
-            # protocol needs to be told, and the mock never gets here.
+            # Không phải THOUGHT/ACTION cũng không phải FINAL. Báo lỗi thay vì
+            # đoán; model thật lệch protocol cần được nhắc, mock không vào nhánh này.
             return (
                 f"{TOOL_ERROR_PREFIX} không đọc được ACTION. Hãy trả lời đúng định dạng "
                 "THOUGHT/ACTION hoặc THOUGHT/FINAL."
@@ -810,7 +708,7 @@ class ReActAgent:
         return result.content if result.ok else f"{TOOL_ERROR_PREFIX} {result.error}"
 
     def _dispatch(self, name: str, args: dict) -> ToolResult:
-        """The innermost tool call — what `wrap_tool_call` wraps."""
+        """Tool call trong cùng, được `wrap_tool_call` bao quanh."""
         args = args if isinstance(args, dict) else {}
         if name == "search":
             return self.tools.search(_as_text(args.get("query")), k=_as_k(args.get("k")))
